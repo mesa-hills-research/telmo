@@ -1,13 +1,15 @@
-//! Networks of hand-set units over each word's spelling, its word classes and whether it
-//! matches the next words. One, the hand-written cleanup, deletes disfluencies. The other, the
-//! guards, vetoes deletions that change what dictation says.
+//! Two networks of hand-set units use spelling, word classes, and matches with later words.
+//! The hand-written cleanup network deletes disfluencies. The guards veto deletions that
+//! change the meaning of dictation.
 //!
-//! Every input is 0 or 1. A unit adds 1 for each input it needs or takes any of, subtracts 3 for
-//! each that blocks it, adds its bias (1 less the count of needs by default) and clips the sum to
-//! between 0 and 1, so it computes an AND, an OR or either with blockers. Units read the words up
-//! to three places either side, and each layer's outputs join the features the next layer
-//! reads. Nothing looks more than three words ahead, so a stream that waits for three words
-//! decides as the whole utterance does.
+//! Inputs are binary. A unit adds 1 per active required or alternative input and subtracts 3
+//! per active blocker. It adds its bias (by default 1 minus the number of required inputs)
+//! and clips the sum to the range 0 to 1. This implements AND or OR with optional blockers.
+//!
+//! Each layer adds its outputs to the features available to the next. The hand-written
+//! cleanup uses words up to three places on either side. A stream that waits for three more
+//! words gets the same cleanup decisions as for a complete utterance. Guards can look farther
+//! ahead in a complete utterance.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -59,10 +61,10 @@ dunno reckon say said maybe no right sure just also even actually basically real
 yes";
 /// Short words the cut-off rules took for fragments in meeting transcripts.
 const MORE_KNOWN: &str = "wee mac mic sec veg alt ooh ada ami ass eh ta hi";
-/// Spoken names of the symbols in dictated paths, file names, flags, identifiers and addresses
-/// ("source slash engine dot rs", "dash dash force dash push"). A name that is often something
-/// else in speech stays out, such as "at", "point", "plus", "star", "percent" or "question",
-/// since the guard would keep the hesitations and repairs beside it there.
+/// Spoken symbols in paths, file names, flags, identifiers, and addresses ("source slash
+/// engine dot rs", "dash dash force dash push"). Excludes ambiguous names like "at", "point",
+/// "plus", "star", "percent", and "question". Otherwise the guard would preserve nearby
+/// hesitations and repairs in ordinary speech.
 const SYMBOLS: &str = "dot slash backslash dash hyphen underscore tilde caret ampersand asterisk
 pipe hash hashtag colon semicolon equals backtick";
 pub(super) const NUMBER_WORDS: &str =
@@ -218,8 +220,8 @@ fn classes() -> &'static Vec<(String, HashSet<String>)> {
     })
 }
 
-/// One unit: its name, the kind of tag or guard it gives (empty for one other units read), its
-/// inputs as (offset, feature, weight), and its bias.
+/// A unit has a name, a tag or guard kind, inputs as (offset, feature, weight), and a bias.
+/// The kind is empty for internal units read by other units.
 pub(super) struct Unit {
     name: String,
     kind: &'static str,
@@ -239,11 +241,11 @@ pub(super) struct Network {
     pub(super) look_limit: i32,
 }
 
-/// An input of a unit, the word `offset` places on and the feature's name.
+/// A word offset and feature name for one input to a unit.
 pub(super) type Input<'a> = (i32, &'a str);
 
 impl Network {
-    /// A network whose base features are `base`, each with how far ahead it looks.
+    /// Builds a network from `base`. Each feature specifies how far ahead it looks.
     pub(super) fn with_base(base: &[(&str, i32)]) -> Network {
         let mut network = Network {
             index: HashMap::new(),
@@ -257,7 +259,8 @@ impl Network {
         network
     }
 
-    /// A network over each word's spelling, classes and matches, and `extra`.
+    /// Builds a network with features for each word's spelling, classes, and matches. Also
+    /// includes the features in `extra`.
     pub(super) fn new(extra: &[(&str, i32)]) -> Network {
         let mut network = Network::with_base(&[]);
         let lengths: Vec<String> = (1..=MAXP + 1).map(|l| format!("len{l}")).collect();
@@ -404,7 +407,7 @@ pub(super) fn base(network: &Network, words: &[&str]) -> Vec<Vec<f32>> {
                 core.chars().next().is_some_and(char::is_uppercase) && !allcaps,
             ),
             ("letters", only(a, |c| c.is_ascii_lowercase())),
-            // A word in any spelling that isn't a marker, an answer or a hesitation.
+            // A word in any spelling that isn't a marker, an answer, or a hesitation.
             (
                 "ordinary",
                 rules::is_word(a) && !has_class("not_clause", a) && !hes,
@@ -896,7 +899,7 @@ fn hand_written_network() -> &'static (Network, Vec<(usize, &'static str)>) {
             &[],
             None,
         );
-        // A sentence-opening "so", "well" or "I mean" before a clause, and "so" or "well" before
+        // A sentence-opening "so", "well", or "I mean" before a clause, and "so" or "well" before
         // two ordinary words.
         for (name, word, lexical, after) in [
             ("open_so", "w_so", "lex_so", "clause"),
@@ -949,7 +952,7 @@ fn hand_written_network() -> &'static (Network, Vec<(usize, &'static str)>) {
                 None,
             );
         }
-        // Trailing "so", "and so", "and yeah", "but yeah", "so yeah" and "you know".
+        // Trailing "so", "and so", "and yeah", "but yeah", "so yeah", and "you know".
         s.unit(
             &mut c,
             "trail_so",
@@ -1032,8 +1035,8 @@ fn hand_written_network() -> &'static (Network, Vec<(usize, &'static str)>) {
     })
 }
 
-/// How far the guards read, three words ahead in a stream, or ten over a finished utterance,
-/// where a list guard also sees a third item further on.
+/// Guard lookahead is three words in a stream and ten in a complete utterance. The longer
+/// window helps identify a later third list item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reach {
     Stream,
@@ -1097,10 +1100,10 @@ fn build_guards(reach: Reach) -> GuardNetwork {
         &[],
         Some(0.0),
     );
-    // A list's items of two words whose first word starts the next item too, when a third item
-    // follows ("cleaner build, cleaner layout, cleaner tests") or an "and" or "or" comes before
-    // the second ("the red, or the blue"), with no marker, "like" or hesitation in them. Two items
-    // alone are a restart's shape ("X Y, X W").
+    // Two items with the same first word can look like a restart ("X Y, X W"). Protect
+    // two-word list items if a third follows ("cleaner build, cleaner layout, cleaner tests")
+    // or "and" or "or" precedes the second item ("the red, or the blue"). Exclude items
+    // containing markers, "like", or hesitations.
     let lead = |o| [(o, "marker"), (o, "backch"), (o, "w_like"), (o, "hes")];
     let with = |first: [Input<'static>; 4], more: &[Input<'static>]| -> Vec<Input<'static>> {
         first.into_iter().chain(more.iter().copied()).collect()
@@ -1147,11 +1150,11 @@ fn build_guards(reach: Reach) -> GuardNetwork {
         &with(lead(-1), &[(0, "hes"), (0, "phrase_tail")]),
         None,
     );
-    // "so" in its own sense, as a degree word or a phrase's start ("so strong", "so that"), as
-    // a pro-form at a clause's end ("I think so", "it was so", "extraordinarily so"), after
-    // "or", "if" or "even", and in "so it is". "well" in its own sense, after "as", "very" or
-    // "did", and before "versed", "enough" or "done". A trailing "so" after a comma or a noun,
-    // and a sentence-opening one before a clause, stay fillers.
+    // Keep "so" as a degree word or phrase opener ("so strong", "so that") and as a
+    // clause-final pro-form ("I think so", "it was so", "extraordinarily so"). Also keep it
+    // after "or", "if", or "even" and in "so it is". A trailing "so" after a comma or noun and
+    // a sentence-opening "so" before a clause still count as fillers.
+    // Keep "well" after "as", "very", or "did" and before "versed", "enough", or "done".
     let sense: [(&str, &[Input], &[Input]); 8] = [
         (
             "g_so_degree",
@@ -1230,8 +1233,9 @@ fn build_guards(reach: Reach) -> GuardNetwork {
             None,
         );
     }
-    // Parallel and contrasting phrases: a one-word content cut whose frame comes back right
-    // after it, with or without a negation, or a lone cut word that returns three on.
+    // Protect parallel and contrasting phrases. The context of a deleted content word can
+    // recur immediately with or without negation. A single deleted word can also recur three
+    // words later.
     let content = [
         (0, "hes"),
         (0, "short3"),
@@ -1326,10 +1330,10 @@ fn build_guards(reach: Reach) -> GuardNetwork {
     (s, outputs)
 }
 
-/// The guard of a finished utterance for a list read as a restart. A comma-ended item of two or
-/// three words whose lead word starts the next item too is kept when a third item with the same
-/// lead word follows within [`FAR`] words, right after a comma or an "and" or "or", or when an
-/// "and" or "or" comes before the second item.
+/// Protects lists mistaken for restarts in complete utterances. A two- or three-word item
+/// ending in a comma must share its first word with the next item. Keep it if "and" or "or"
+/// precedes the second item. Also keep it if a third item starts with the same word within
+/// [`FAR`] words immediately after a comma, "and", or "or".
 fn far_lists(s: &mut Network) {
     let mut f1 = Vec::new();
     let any: [Input; 2] = [(-1, "comma"), (-1, "and_or")];
@@ -1421,8 +1425,8 @@ fn far_lists(s: &mut Network) {
     s.close(f4);
 }
 
-/// For each of `words`, the kind of the hand-written cleanup's first detector that deletes it ("H",
-/// "RM" or "F"), or none.
+/// Returns the first hand-written detector that deletes each word ("H", "RM", or "F"), or
+/// `None` if the word stays.
 pub(crate) fn hand_written(words: &[&str]) -> Vec<Option<&'static str>> {
     let (network, detectors) = hand_written_network();
     let z = network.run(base(network, words));
@@ -1622,7 +1626,7 @@ mod tests {
 
     #[test]
     fn a_spoken_symbol_keeps_itself_and_the_words_beside_it() {
-        // Dictated paths, file names, flags, identifiers and addresses, as a speech model writes
+        // Dictated paths, file names, flags, identifiers, and addresses, as a speech model writes
         // them. With every word deleted, these are the words the symbols keep.
         for (text, kept) in [
             (
@@ -1722,7 +1726,7 @@ mod tests {
     }
 
     /// The guards against net.py's `guarded` and `guarded_utterance` on rows that each hold a
-    /// text's `words`, a `deleted` mask and both results, `stream` and `utterance`.
+    /// text's `words`, a `deleted` mask, and both results, `stream` and `utterance`.
     ///
     /// ```text
     /// GUARDS_REFERENCE=rows.jsonl cargo test --release --lib guards_match -- --ignored

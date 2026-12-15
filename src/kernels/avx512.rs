@@ -1,9 +1,8 @@
-//! Kernels for x86-64 CPUs with AVX-512F, FMA and F16C.
+//! Kernels for x86-64 CPUs with AVX-512F, FMA, and F16C.
 //!
-//! Every function here is compiled with those features enabled. The table in [`kernels`] is
-//! only built after detection confirms them, which makes the safe wrappers sound.
-//!
-//! The tests compare them with the scalar kernels on any CPU with AVX-512.
+//! The kernels compile with these features enabled. [`kernels`] checks that the CPU supports
+//! all three before building the dispatch table, so the wrappers are safe to call. Tests
+//! compare these kernels with the scalar versions on supported CPUs.
 
 use std::arch::x86_64::*;
 
@@ -39,7 +38,7 @@ pub(crate) fn kernels() -> Kernels {
 }
 
 /// # Safety
-/// As for the scalar tile, and the CPU must have AVX-512F.
+/// The scalar tile requirements apply. The CPU must also support AVX-512F, FMA, and F16C.
 unsafe fn tile(
     k: usize,
     a: *const f32,
@@ -106,7 +105,7 @@ unsafe fn tile_rows<const R: usize>(
 
 /// # Safety
 /// As for `tile`, with `b` holding `k` runs of 16 narrow values and `scales` as `widen` takes
-/// them, and the CPU must have AVX-512F.
+/// them. The CPU must support AVX-512F, FMA, and F16C.
 unsafe fn tile_narrow(
     precision: Precision,
     k: usize,
@@ -150,9 +149,10 @@ const BF16: u8 = 1;
 const INT8: u8 = 2;
 const Q8_0: u8 = 3;
 
-/// An `R x 16` register tile over narrow weights, each input's 16 values widened once in a
-/// register (int8 times its scale) and shared by the `R` rows. The values and the order of the
-/// fused multiply-adds are those of `widen` followed by `tile_rows`, so the sums are identical.
+/// Computes an `R x 16` tile with narrow weights. For each input, all `R` rows share 16
+/// weights widened once in registers. Widening an int8 weight multiplies it by its scale. The
+/// values and the order of fused multiply-adds match `widen` followed by `tile_rows`, so the
+/// sums are identical.
 #[target_feature(enable = "avx512f,fma,f16c")]
 unsafe fn tile_narrow_rows<const R: usize, const P: u8>(
     k: usize,
@@ -216,7 +216,7 @@ unsafe fn tile_narrow_rows<const R: usize, const P: u8>(
 /// products correctly rounded), so the values equal the scalar kernel's.
 ///
 /// # Safety
-/// As for the scalar `widen`, and the CPU must have AVX-512F.
+/// The scalar `widen` requirements apply. The CPU must also support AVX-512F, FMA, and F16C.
 #[target_feature(enable = "avx512f,fma,f16c")]
 unsafe fn widen(precision: Precision, k: usize, src: *const u8, scales: *const f32, out: *mut f32) {
     // SAFETY: every pointer stays inside the ranges the caller guarantees.

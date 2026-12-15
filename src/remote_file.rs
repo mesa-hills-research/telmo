@@ -1,11 +1,10 @@
-/// A file to download, pinned to its size and SHA-256, such as the trained disfluency tagger's
-/// pack, [`disfluency::PACK_DOWNLOAD`](crate::disfluency::PACK_DOWNLOAD).
+/// A download with a pinned size and SHA-256. See the trained tagger pack in
+/// [`disfluency::PACK_DOWNLOAD`](crate::disfluency::PACK_DOWNLOAD).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RemoteFile {
-    /// Where it downloads from.
     pub url: &'static str,
-    /// The file's name, which a downloaded copy keeps.
+    /// The file name to keep for the downloaded copy.
     pub name: &'static str,
     /// Its size in bytes.
     pub bytes: u64,
@@ -14,7 +13,8 @@ pub struct RemoteFile {
 }
 
 impl RemoteFile {
-    /// The file `name` at `url`, of `bytes` bytes, whose SHA-256 is `sha256` in lower-case hex.
+    /// Describes the file `name` at `url`. The expected size is `bytes` and `sha256` is the
+    /// SHA-256 digest in lowercase hexadecimal.
     pub const fn new(
         url: &'static str,
         name: &'static str,

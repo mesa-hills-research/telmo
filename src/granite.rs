@@ -1,16 +1,18 @@
-//! IBM's Granite Speech 5.0 TurboCTC, a Conformer encoder with attention inside blocks of
-//! frames and a CTC head, run with greedy decoding.
+//! IBM's Granite Speech 5.0 TurboCTC uses a Conformer encoder with block attention and a CTC
+//! head. Decoding is greedy.
 //!
-//! Weights come from a pack, or from the Hugging Face `model.safetensors` (the
-//! `GraniteSpeech5ForCTC` layout) with `config.json` and `tokenizer.json` beside it, converted
-//! to a pack in memory.
+//! The model loads weights from a pack or converts a Hugging Face checkpoint to a pack in
+//! memory. The checkpoint needs `model.safetensors` in the `GraniteSpeech5ForCTC` layout with
+//! `config.json` and `tokenizer.json` alongside it.
 //!
-//! The encoder takes rows of two stacked 10 ms frames (50 a second). Its first blocks halve the
-//! frame rate twice, with a stride-2 depthwise convolution added to the input averaged over pairs
-//! of frames, so the rest run at 12.5 frames a second. Each block's attention sees only the
-//! frames of its own block of 128, with Shaw's learned relative positions. After the middle block
-//! the CTC posteriors are projected back and added to the hidden states (self-conditioning), and
-//! the same CTC head reads the last block's output.
+//! The encoder takes 50 rows per second. Each row stacks two 10 ms frames. The first two
+//! blocks each halve the frame rate by adding a stride-2 depthwise convolution to the input
+//! averaged over pairs of frames. The remaining blocks run at 12.5 frames per second.
+//!
+//! Attention uses Shaw's learned relative positions within blocks of 128 frames. For
+//! self-conditioning, the encoder projects the CTC posteriors back into the hidden space
+//! after the middle block and adds them to the hidden states. The same CTC head reads the
+//! output of the last block.
 
 use std::path::Path;
 use std::time::Instant;
@@ -52,7 +54,7 @@ pub struct Config {
     /// The blocks that halve the frame rate.
     pub subsample_layers: Vec<usize>,
     pub vocab: usize,
-    /// The CTC blank, which is also the padding token.
+    /// The token for both CTC blanks and padding.
     pub blank: usize,
 }
 
@@ -192,7 +194,7 @@ pub(crate) struct Block {
     pub(crate) strided: bool,
     ff1: FeedForward,
     norm_att: Norm,
-    /// q, k and v stacked, `[3 * d_model, d_model]`, without biases.
+    /// q, k, and v stacked, `[3 * d_model, d_model]`, without biases.
     qkv: PackedWeights,
     /// The rows of the relative position table that distances inside a block reach, from
     /// `context - 1` down to `1 - context`.
@@ -211,16 +213,17 @@ pub(crate) struct Block {
 struct Weights {
     input: Linear,
     blocks: Vec<Block>,
-    /// `encoder.out`, the CTC head, which the self-conditioning shares.
+    /// The CTC head (`encoder.out`) shared with the self-conditioning layer.
     head: Linear,
     /// `encoder.out_mid`, from the CTC posteriors back to the hidden width.
     mid: Linear,
 }
 
-/// Converts Granite's weights from `src` (named as in the Hugging Face checkpoint) into pack
-/// entries in `precision`. Every linear layer, the stacked q, k and v and the rows of each
-/// relative position table that a block reaches become matrices, and BatchNorm is folded into
-/// the depthwise convolutions. Biases, norms and the convolutions stay f32.
+/// Converts Granite's weights from `src` into pack entries in `precision`. Names follow the
+/// Hugging Face checkpoint. The converter packs each linear layer and the stacked q, k, and v
+/// projections as matrices. It also packs the rows of the relative position tables that each
+/// block uses. BatchNorm is folded into the depthwise convolutions. Biases, norms, and
+/// convolutions stay in f32.
 pub fn convert(
     src: &mut dyn Source,
     config_json: &[u8],
@@ -370,7 +373,7 @@ pub fn convert(
     linear(src, sink, "encoder.out_mid", "mid", d, c.vocab)
 }
 
-/// Converts a Hugging Face checkpoint directory (`model.safetensors`, `config.json` and
+/// Converts a Hugging Face checkpoint directory (`model.safetensors`, `config.json`, and
 /// `tokenizer.json`) into pack entries.
 pub fn convert_path(path: &Path, precision: Precision, sink: &mut dyn Sink) -> Result<()> {
     let read = |name: &str| {
@@ -393,7 +396,7 @@ pub struct Granite {
     precision: Option<Precision>,
 }
 
-/// Rows of CTC logits computed at once, which bounds the memory they take.
+/// Number of rows of CTC logits to compute at once to limit memory use.
 const LOGIT_ROWS: usize = 256;
 
 pub(crate) fn timed<T>(timings: &mut Timings, name: &'static str, f: impl FnOnce() -> T) -> T {
@@ -405,7 +408,7 @@ pub(crate) fn timed<T>(timings: &mut Timings, name: &'static str, f: impl FnOnce
 
 impl Granite {
     /// Loads a model from a pack file or a Hugging Face checkpoint directory
-    /// (`model.safetensors`, `config.json` and `tokenizer.json`). A pack is mapped as it is, and
+    /// (`model.safetensors`, `config.json`, and `tokenizer.json`). A pack is mapped as it is, and
     /// a checkpoint is converted in memory to `options.precision`. The checkpoint's bf16 weights
     /// widen exactly, so f32 and bf16 give the same results.
     pub fn load(path: &Path, options: &Options) -> Result<Granite> {
@@ -420,7 +423,7 @@ impl Granite {
         Granite::from_pack(&sink.finish()?, options)
     }
 
-    /// Builds the model from a pack's entries, which it keeps views of.
+    /// Builds the model from a pack and keeps views of its entries.
     pub fn from_pack(pack: &Pack, options: &Options) -> Result<Granite> {
         if pack.model() != PACK_MODEL {
             return Err(Error::Model(format!(
@@ -555,7 +558,7 @@ impl Granite {
     }
 
     /// Transcribes 16 kHz mono samples, favouring special words by spotting them in the CTC
-    /// output, writing spoken forms as their words and leaving out the list's fillers. With
+    /// output, writing spoken forms as their words, and leaving out the list's fillers. With
     /// [`SpecialWords::new`], it's [`Granite::transcribe`].
     pub fn transcribe_biased(&self, samples: &[f32], words: &SpecialWords) -> Result<Transcript> {
         let mut timings = Timings::default();
@@ -603,9 +606,9 @@ impl Granite {
         words.remove_fillers(&self.tokenizer, tokens)
     }
 
-    /// Runs the encoder over `rows` rows of features. `tap` sees the input projection
-    /// (`"input_linear"`), each block's output (`"layer.0"`, ...) and the self-conditioning
-    /// injection (`"selfcond_injection"`) as `[frames, d_model]`.
+    /// Runs the encoder over `rows` rows of features. `tap` receives the input projection
+    /// (`"input_linear"`), each block's output (`"layer.0"`, ...), and the self-conditioning
+    /// injection (`"selfcond_injection"`). Each has shape `[frames, d_model]`.
     pub fn encode(
         &self,
         features: &[f32],
@@ -792,12 +795,15 @@ impl Granite {
         });
     }
 
-    /// Runs one block over input frames `start..end`, whose input `x` holds (`[end - start,
-    /// d_model]`, rewritten in place), and writes the outputs of frames `out_start` up to the
-    /// last one to `out` (`end / 2` frames for a strided block, `end` otherwise). `start` begins
-    /// an attention block. `left` holds the post-attention states of input frames `lo..start`,
-    /// where `lo` is what [`Granite::conv_context`] gives, which the convolution reads at the left
-    /// edge. Afterwards `x` holds the post-attention states of `start..end`.
+    /// Runs one block over input frames `start..end`. `start` must be the first frame of an
+    /// attention block. The input `x` has shape `[end - start, d_model]`. The block replaces
+    /// it in place with the post-attention states of those frames.
+    ///
+    /// The convolution uses `left` at the left edge. It contains the post-attention states of
+    /// frames `lo..start` beginning at the index returned by [`Granite::conv_context`].
+    ///
+    /// The block writes output frames starting at `out_start` to `out`. The exclusive end is
+    /// `end / 2` for a strided block and `end` otherwise.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn block_span(
         &self,
@@ -959,7 +965,7 @@ impl Granite {
         first.saturating_sub(half)
     }
 
-    /// Attention inside blocks of `context` frames with Shaw's relative positions. Reads q, k
+    /// Attention inside blocks of `context` frames with Shaw's relative positions. Reads q, k,
     /// and v from `qkv` (`[t, 3 * d_model]`) and writes the heads' outputs to `att`. Each task is
     /// one head of one block, and the last block runs at its true length.
     fn attention(&self, b: &Block, qkv: &[f32], t: usize, att: &mut [f32]) {

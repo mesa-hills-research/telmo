@@ -1,16 +1,20 @@
-//! Converts a model into a pack, the engine's own weight file, which later loads by mapping it.
+//! Converts a model to a pack that Telmo can memory-map on load.
 //!
 //! ```text
 //! cargo run --release --example pack -- MODEL OUT.pack [--precision P]
 //! cargo run --release --example pack -- --list FILE.pack
 //! ```
 //!
-//! MODEL is a directory holding `model.safetensors`, `config.json` and `tokenizer.json` of
-//! Parakeet TDT or Granite Speech, or NVIDIA's Parakeet GGUF file with `tokenizer.json` beside
-//! it, or a disfluency tagger's directory, which also holds `tagger.json`. `--precision` is f32,
-//! f16, bf16, int8 or q8_0. By default it is the model's recommended 8-bit precision, q8_0 for
-//! Parakeet (which keeps a GGUF file's blocks as they are) and the tagger, and int8 for Granite.
-//! `--list` prints a pack's metadata and entries.
+//! For Parakeet TDT or Granite Speech, `MODEL` is a directory with `model.safetensors`,
+//! `config.json`, and `tokenizer.json`. A disfluency tagger directory also needs
+//! `tagger.json`. For Parakeet you can instead pass NVIDIA's GGUF file with `tokenizer.json`
+//! alongside it.
+//!
+//! `--precision` accepts f32, f16, bf16, int8, or q8_0. The defaults are the recommended
+//! 8-bit precisions for each model. Granite uses int8 and both Parakeet and the tagger use
+//! q8_0. Converting NVIDIA's GGUF file at q8_0 preserves its blocks unchanged.
+//!
+//! `--list` prints the metadata and entries in a pack.
 
 use std::path::PathBuf;
 use std::process::ExitCode;

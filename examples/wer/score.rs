@@ -1,19 +1,20 @@
-//! Word error rate, counted as the Open ASR leaderboard counted it in 2025.
+//! Word error rate on the Open ASR leaderboard in 2025.
 //!
-//! The leaderboard scored with the "wer" metric of Hugging Face `evaluate`. That runs jiwer's
-//! `process_words` on each pair of normalized reference and hypothesis, then divides the
-//! substitutions, deletions and insertions of all pairs by the reference words of all pairs.
-//! jiwer aligns the words with rapidfuzz's Levenshtein `opcodes`. This module aligns the same way,
-//! down to which of several shortest alignments rapidfuzz picks, so the three counts match jiwer's
-//! and not only their sum. For very long pairs rapidfuzz switches to Hirschberg's algorithm (when
-//! the parts left after the common prefix and suffix have lengths that multiply to 2^22 or more,
-//! such as 2,048 words each). There the split between the counts can differ, and their sum still
-//! matches.
+//! The leaderboard used the `wer` metric from Hugging Face `evaluate`. It calls jiwer's
+//! `process_words` on each normalized reference and hypothesis pair. The word error rate is
+//! the total number of substitutions, deletions, and insertions divided by the total number
+//! of reference words.
 //!
-//! The leaderboard drops a sample before scoring when its normalized reference is empty or reads
-//! "ignore time segment in scoring" (`is_target_text_in_range` in `normalizer/data_utils.py`).
-//! [`is_scored`] makes that test, and [`corpus_errors`] skips those pairs. An empty hypothesis
-//! counts every reference word as deleted.
+//! jiwer aligns words with rapidfuzz's Levenshtein `opcodes`. This module breaks ties between
+//! shortest alignments the same way, so the three error counts match individually. For very
+//! long pairs, only the total is guaranteed to match. After removing the common prefix and
+//! suffix, rapidfuzz switches to Hirschberg's algorithm if the remaining lengths multiply to
+//! at least 2^22 (for example, 2,048 words each).
+//!
+//! The leaderboard's `is_target_text_in_range` in `normalizer/data_utils.py` excludes empty
+//! normalized references and the text "ignore time segment in scoring". [`is_scored`] applies
+//! that test and [`corpus_errors`] skips the excluded pairs. An empty hypothesis counts every
+//! reference word as deleted.
 
 use std::ops::AddAssign;
 
@@ -31,9 +32,10 @@ impl Errors {
         self.substitutions + self.deletions + self.insertions
     }
 
-    /// Errors over reference words, the same `f64` that `evaluate` returns. With no reference
-    /// words it's NaN or infinity, where Python raises `ZeroDivisionError`. The leaderboard shows
-    /// `round(100 * wer, 2)`, which `format!("{:.2}", 100.0 * wer)` matches.
+    /// Returns errors per reference word as an `f64` to match `evaluate`. With no reference
+    /// words the result is NaN or infinity instead of Python's `ZeroDivisionError`. The
+    /// leaderboard displays `round(100 * wer, 2)`. Use `format!("{:.2}", 100.0 * wer)` for
+    /// the same result.
     pub fn wer(&self) -> f64 {
         self.total() as f64 / self.reference_words as f64
     }

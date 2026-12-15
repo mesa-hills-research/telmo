@@ -1,17 +1,17 @@
-//! The microphone, through Capta. The system mixes the device down to one channel and
-//! resamples it to 48 kHz. On macOS and Windows a device the system can't resample records at
-//! its own rate.
+//! Records microphone input through Capta. The system mixes the input down to mono and
+//! resamples it to 48 kHz. On macOS and Windows, recording uses the device's native rate if
+//! the system can't resample it.
 
 use std::sync::Arc;
 
 use crate::capture::Capture;
 use crate::record::pick_device;
 
-/// The rate to record at, the usual rate of a microphone, so the system seldom resamples.
+/// The target sample rate. Most microphones use this rate, so resampling is rare.
 const SAMPLE_RATE: u32 = 48_000;
 
-/// An open input device. It listens from `open` on, and `capture` keeps what it hears between
-/// a take's start and stop.
+/// An input device that starts listening on `open`. `capture` keeps only samples between the
+/// start and end of each take.
 pub struct Mic {
     pub name: String,
     pub sample_rate: u32,
@@ -23,7 +23,7 @@ fn input_devices() -> Result<Vec<capta::Device>, String> {
     capta::devices().map_err(|e| format!("Couldn't list the input devices ({e})."))
 }
 
-/// The names of the input devices, and whether each is the system's default.
+/// Lists input device names and indicates which device is the system default.
 pub fn devices() -> Result<Vec<(String, bool)>, String> {
     Ok(input_devices()?
         .into_iter()
@@ -31,7 +31,7 @@ pub fn devices() -> Result<Vec<(String, bool)>, String> {
         .collect())
 }
 
-/// Opens the system's default input, or the one `device` picks by number or by part of its name.
+/// Opens the default input or the device selected by number or part of its name.
 pub fn open(device: Option<&str>) -> Result<Mic, String> {
     let device = match device {
         None => None,

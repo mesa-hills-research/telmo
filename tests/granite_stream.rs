@@ -53,7 +53,7 @@ fn clips() -> Vec<(String, Vec<f32>)> {
 }
 
 /// The offline encoder's output, every block's output (the middle one with the
-/// self-conditioning injection added) and the frame ids.
+/// self-conditioning injection added), and the frame ids.
 struct Offline {
     layers: Vec<Vec<f32>>,
     encoded: Vec<f32>,
@@ -107,8 +107,8 @@ fn relative_l2(got: &[f32], want: &[f32]) -> f64 {
     (num / den.max(f64::MIN_POSITIVE)).sqrt()
 }
 
-/// Pushes `samples` in pieces of 0.25 to 1 s, a fixed sequence from `seed`, with an update after
-/// each, the last one finished.
+/// Pushes `samples` in chunks of 0.25 to 1 s. The `seed` fixes the sequence of chunk sizes.
+/// Each chunk triggers an update and the last one ends the stream.
 fn stream_in_pieces(
     model: &Granite,
     samples: &[f32],

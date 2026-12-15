@@ -1,8 +1,8 @@
-//! NVIDIA's Parakeet TDT, a FastConformer encoder and a token-and-duration transducer (TDT)
-//! decoder, run with greedy decoding.
+//! NVIDIA's Parakeet TDT uses a FastConformer encoder and a token-and-duration transducer
+//! (TDT) decoder. Decoding is greedy.
 //!
-//! Weights are read from the Hugging Face `model.safetensors` (the `ParakeetForTDT` layout),
-//! with `config.json` and `tokenizer.json` beside it.
+//! A Hugging Face checkpoint needs `model.safetensors` in the `ParakeetForTDT` layout with
+//! `config.json` and `tokenizer.json` alongside it.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -60,7 +60,7 @@ pub struct Config {
     pub n_mels: usize,
     pub pred_hidden: usize,
     pub pred_layers: usize,
-    /// Tokens plus the blank, which is the last.
+    /// Vocabulary size including the blank token at the end.
     pub vocab: usize,
     pub blank: usize,
     pub durations: Vec<usize>,
@@ -275,7 +275,7 @@ struct Layer {
     ff1_in: PackedWeights,
     ff1_out: PackedWeights,
     norm_att: Norm,
-    /// q, k and v stacked, `[3 * d_model, d_model]`.
+    /// q, k, and v stacked, `[3 * d_model, d_model]`.
     qkv: PackedWeights,
     pos: PackedWeights,
     bias_u: Vector,
@@ -336,7 +336,7 @@ fn transpose(w: &[f32], rows: usize, cols: usize) -> Vec<f32> {
 }
 
 /// Converts Parakeet's weights from `src` (named as in the Hugging Face checkpoint) into pack
-/// entries in `precision`. BatchNorm is folded into the depthwise convolutions, q, k and v are
+/// entries in `precision`. BatchNorm is folded into the depthwise convolutions, q, k, and v are
 /// stacked, and each LSTM layer's two matrices are joined.
 pub fn convert(
     src: &mut dyn Source,
@@ -638,7 +638,7 @@ fn read_file(path: &Path) -> Result<Vec<u8>> {
     std::fs::read(path).map_err(|e| Error::io(path, e))
 }
 
-/// Converts a Hugging Face checkpoint directory (`model.safetensors`, `config.json` and
+/// Converts a Hugging Face checkpoint directory (`model.safetensors`, `config.json`, and
 /// `tokenizer.json`) or NVIDIA's GGUF file (with `tokenizer.json` beside it) into pack entries.
 pub fn convert_path(path: &Path, precision: Precision, sink: &mut dyn Sink) -> Result<()> {
     if path.is_dir() {
@@ -670,10 +670,12 @@ pub fn convert_path(path: &Path, precision: Precision, sink: &mut dyn Sink) -> R
 }
 
 impl Parakeet {
-    /// Loads a model from a pack file, a Hugging Face checkpoint directory (`model.safetensors`,
-    /// `config.json` and `tokenizer.json`) or NVIDIA's GGUF file (with `tokenizer.json` beside
-    /// it). A pack is mapped as it is. The others are converted in memory to
-    /// `options.precision` (a GGUF file's 8-bit blocks are kept unchanged for Q8_0).
+    /// Loads a model from a pack, a Hugging Face checkpoint directory, or NVIDIA's GGUF file.
+    /// The directory must contain `model.safetensors`, `config.json`, and `tokenizer.json`. A
+    /// GGUF file needs `tokenizer.json` alongside it.
+    ///
+    /// The loader maps a pack directly and converts other formats in memory to
+    /// `options.precision`. For Q8_0 it keeps the GGUF file's 8-bit blocks unchanged.
     pub fn load(path: &Path, options: &Options) -> Result<Parakeet> {
         let is_pack = path.is_file() && path.extension().and_then(|e| e.to_str()) != Some("gguf");
         if is_pack {
@@ -687,7 +689,7 @@ impl Parakeet {
         Parakeet::from_pack(&sink.finish()?, options)
     }
 
-    /// Builds the model from a pack's entries, which it keeps views of.
+    /// Builds the model from a pack and keeps views of its entries.
     pub fn from_pack(pack: &Pack, options: &Options) -> Result<Parakeet> {
         if pack.model() != PACK_MODEL {
             return Err(Error::Model(format!(
@@ -844,7 +846,7 @@ impl Parakeet {
     }
 
     /// Transcribes 16 kHz mono samples, favouring special words with a beam search, writing
-    /// spoken forms as their words and leaving out the list's fillers. With no words to favour,
+    /// spoken forms as their words, and leaving out the list's fillers. With no words to favour,
     /// it decodes greedily as [`Parakeet::transcribe`] does.
     pub fn transcribe_biased(&self, samples: &[f32], words: &SpecialWords) -> Result<Transcript> {
         let mut timings = Timings::default();
@@ -865,7 +867,7 @@ impl Parakeet {
         })
     }
 
-    /// The front end, whose [`FrontEnd::stream`] computes features as audio arrives.
+    /// Returns the front end. [`FrontEnd::stream`] computes features as audio arrives.
     pub fn front_end(&self) -> &FrontEnd {
         &self.front_end
     }
@@ -1171,7 +1173,7 @@ impl Parakeet {
         });
     }
 
-    /// Multi-head attention with Transformer-XL relative positions. Reads q, k and v from
+    /// Multi-head attention with Transformer-XL relative positions. Reads q, k, and v from
     /// `s.big` and the projected positions from `s.p`, writes the heads' outputs to `s.att`.
     fn attention(&self, l: &Layer, t: usize, s: &mut Scratch) {
         let c = &self.config;
@@ -1332,10 +1334,13 @@ impl Parakeet {
         }
     }
 
-    /// Greedy TDT decoding of `encoded`, whose first frame is the utterance's frame `offset`,
-    /// continuing from `state` (taken from an earlier pass, at a frame inside `encoded`).
-    /// Returns each token with frames counted from the utterance's start, and the decoder's
-    /// state just after it, from which a later pass can continue.
+    /// Resumes greedy TDT decoding of `encoded` from `state`. The first frame of `encoded` is
+    /// frame `offset` of the utterance. An earlier pass supplied `state` at a frame within
+    /// this range.
+    ///
+    /// Returns each token with frame numbers relative to the start of the utterance. Each
+    /// token includes the decoder state immediately after it so a later pass can resume
+    /// there.
     pub fn decode_from(
         &self,
         encoded: &Encoded,
@@ -1518,9 +1523,9 @@ impl Parakeet {
         self.predict_rows(&[token], state, pred);
     }
 
-    /// Runs the prediction network on several tokens at once, each with its own LSTM state
-    /// (`[tokens, layers * 2 * hidden]`) and output (`[tokens, hidden]`), so the weights are read
-    /// once for all of them.
+    /// Runs the prediction network on several tokens at once to read the weights just once.
+    /// Each token has its own row in the LSTM state (`[tokens, layers * 2 * hidden]`) and the
+    /// output (`[tokens, hidden]`).
     fn predict_rows(&self, tokens: &[usize], states: &mut [f32], preds: &mut [f32]) {
         let c = &self.config;
         let dec = &self.decoder;

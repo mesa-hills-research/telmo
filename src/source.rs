@@ -35,8 +35,8 @@ impl Matrix {
         }
     }
 
-    /// Matrices with the same inputs stacked, the outputs of the first coming first. Q8_0
-    /// blocks stay blocks when every part has them.
+    /// Stacks matrices with the same inputs in output order, starting with the outputs of the
+    /// first matrix. Preserves Q8_0 blocks if every matrix uses them.
     pub fn stack(parts: Vec<Matrix>) -> Matrix {
         if parts.iter().all(|p| matches!(p, Matrix::Q8_0 { .. })) {
             let (mut d, mut q) = (Vec::new(), Vec::new());

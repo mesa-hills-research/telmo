@@ -1,11 +1,12 @@
-//! Whether the words after a pause start again what the words before it ended with, by a
-//! network of hand-set units over the junction's words, as the cleanup's own are built. A
-//! restart says the tail's last word, or its last two to four, again at the head's start, after
-//! a hesitation, a marker or an editing word if any ("we should ship it, I guess, | well, I guess
-//! we should"). A copy after a real sentence end is an echo instead, a backchannel or an answer
-//! said twice ("Mm-hmm. | Mm-hmm."), a number or a question said back ("Why not? | Why not?"),
-//! or a content word that opens the next sentence ("the budget. | The budget is"), and none of
-//! those is a restart.
+//! Detects restarts across pauses with a network of hand-set units like the cleanup network.
+//! A restart repeats the last one to four words before a pause. A hesitation, marker, or
+//! editing word may precede the repetition ("we should ship it, I guess, | well, I guess we
+//! should").
+//!
+//! An echo after a genuine sentence boundary is not a restart. Examples include a repeated
+//! backchannel or answer ("Mm-hmm. | Mm-hmm.") and a number or question repeated back ("Why
+//! not? | Why not?"). A content word can also start the next sentence ("the budget. | The
+//! budget is").
 
 use std::sync::OnceLock;
 
@@ -43,7 +44,7 @@ pub(crate) struct Restart {
     /// would be left hanging. And after a "no" between the copies the speaker takes back more
     /// than the copy.
     pub(crate) keeps_copy: bool,
-    /// Whether the head's first word is a hesitation, a marker, an editing word or a function
+    /// Whether the head's first word is a hesitation, a marker, an editing word, or a function
     /// word, which takes lower case once the sentence goes on. A name keeps its capital.
     pub(crate) lower_first: bool,
 }
@@ -67,9 +68,9 @@ fn network() -> &'static (Network, Detectors) {
             &[],
             Some(0.0),
         );
-        // Before a copy of one word only a hesitation or an editing word may stand, since a
-        // marker and a lone function word more often open a new sentence ("program the |
-        // Yeah, so the first").
+        // Only a hesitation or editing word can precede a single repeated word. A marker and
+        // a lone function word more often start a sentence ("program the | Yeah, so the
+        // first").
         s.unit(
             &mut a,
             "skip_edit",
@@ -80,7 +81,7 @@ fn network() -> &'static (Network, Detectors) {
             Some(0.0),
         );
         // A word that is echoed rather than restarted, such as a backchannel, an answer, a
-        // marker or a number.
+        // marker, or a number.
         s.unit(
             &mut a,
             "echo",
@@ -90,9 +91,9 @@ fn network() -> &'static (Network, Detectors) {
             &[],
             Some(0.0),
         );
-        // A word the clause goes on from, so a copy ending in it was cut short ("we can",
-        // "I guess"), where a copy ending in a content word opens a new sentence ("the budget.
-        // | The budget is").
+        // A repeat ending in a word like this leaves the clause unfinished ("we can", "I
+        // guess"). A repeat ending in a content word starts a new sentence ("the budget. |
+        // The budget is").
         s.unit(
             &mut a,
             "open",
@@ -115,10 +116,10 @@ fn network() -> &'static (Network, Detectors) {
                 let skip = if l == 1 { "skip_edit" } else { "skip" };
                 need.extend((0..g).map(|k| ((l + k) as i32, skip)));
                 need.push((l as i32 - 1, if l == 1 { "one_word" } else { "open" }));
-                // No copy of a question or an echoed word, none that ends a sentence itself
-                // ("a two. | A two.") or has a sentence end inside ("it's done. We | Done. We
-                // can"), and no sentence end among the words between, where a new sentence
-                // starts ("how do I, uh | No, no, no. I pressed").
+                // Exclude questions, echoed words, and repeats that end a sentence ("a two. |
+                // A two.") or contain a sentence boundary ("it's done. We | Done. We can"). A
+                // sentence boundary between copies also signals a new sentence ("how do I, uh
+                // | No, no, no. I pressed").
                 let mut block: Vec<Input> =
                     vec![(l as i32 - 1, "quest"), ((2 * l + g) as i32 - 1, "end")];
                 block.extend((0..l).map(|j| (j as i32, "echo")));
@@ -154,16 +155,16 @@ fn is_editing_at(words: &[&str], i: usize) -> bool {
         })
 }
 
-/// Whether `words[i]` is a hesitation, a marker or an editing word.
+/// Whether `words[i]` is a hesitation, a marker, or an editing word.
 fn is_skippable(words: &[&str], i: usize) -> bool {
     rules::is_hesitation(words[i])
         || units::has_class("marker", &rules::norm(words[i]))
         || is_editing_at(words, i)
 }
 
-/// The restart at a pause, if the first words after it, `head`, say the last words of the text
-/// before it, `previous`, again. Hesitations and editing words at the text's end aren't its last
-/// words, unless the copy ends with one that also joins a clause ("this or | or that").
+/// Finds a restart when `head` after a pause repeats the end of `previous`. Ignores trailing
+/// hesitations and editing words unless the repeated word can also join clauses ("this or |
+/// or that").
 pub(crate) fn restart(previous: &str, head: &[&str]) -> Option<Restart> {
     let mut tail: Vec<&str> = previous.split_whitespace().collect();
     let mut edited_tail = false;
@@ -253,10 +254,10 @@ fn copy(tail: &[&str], head: &[&str], edited_tail: bool) -> Option<Restart> {
     })
 }
 
-/// `text`, an utterance's cleaned words, without the words at its start that are `restart`'s,
-/// the restart's words as decoded, with any the cleanup already left out passed over. The
-/// decode hears from a little before the utterance's audio, so its first words may run ahead of
-/// the text's, and those are passed over too. None when the text doesn't start with the rest.
+/// Removes the decoded `restart` from the start of the cleaned utterance `text`. Skips words
+/// already removed by cleanup. Decoding starts just before the utterance, so also skip
+/// leading words that precede the text. Returns `None` if the remaining words do not match
+/// the start of `text`.
 pub(crate) fn without_restart(text: &str, restart: &[&str]) -> Option<String> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let matched = (0..restart.len()).find_map(|start| {
@@ -328,7 +329,7 @@ mod tests {
         assert_eq!(at("we have red", "Red and yellow"), None);
         assert_eq!(at("fix the login", "login page"), None);
         assert_eq!(at("I'll do it", "It should work"), None);
-        // Echoes of backchannels, answers, markers and numbers.
+        // Echoes of backchannels, answers, markers, and numbers.
         assert_eq!(at("okay", "Okay, so the next slide"), None);
         assert_eq!(at("yeah, true, true", "True. Yeah. We have"), None);
         assert_eq!(

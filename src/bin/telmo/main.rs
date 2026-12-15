@@ -1,5 +1,5 @@
-//! The `telmo` command, which transcribes WAV files, packs models, downloads Granite Speech
-//! or Parakeet TDT on first use and records prompted speech.
+//! The `telmo` command transcribes WAV files, packs models, and records prompted speech. It
+//! downloads Granite Speech or Parakeet TDT on first use.
 
 mod cache;
 #[cfg_attr(not(feature = "record"), allow(dead_code))] // Only the microphone feeds it.

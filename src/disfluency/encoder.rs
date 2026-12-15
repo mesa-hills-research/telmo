@@ -1,11 +1,13 @@
-//! A ModernBERT encoder with a token classification head, as Hugging Face's
-//! `ModernBertForTokenClassification` computes it.
+//! A ModernBERT encoder with a token classification head matching Hugging Face's
+//! `ModernBertForTokenClassification`.
 //!
-//! Each layer is pre-norm attention (the first layer has no norm before it) with fused q, k and
-//! v, rotary positions and no biases, then a pre-norm GeGLU. Every `global_every`-th layer from
-//! the first attends to all tokens, and the others to a band of `local_window / 2` tokens either
-//! side. The head is the final norm, a dense layer, GELU and a norm, then the classifier, which
-//! alone has a bias.
+//! Each layer uses pre-norm attention followed by a pre-norm GeGLU. The first layer skips the
+//! norm before attention. Attention uses fused q, k, and v projections and rotary positions.
+//! Starting with the first layer, every `global_every`-th layer attends to all tokens. The
+//! others attend to `local_window / 2` tokens on either side.
+//!
+//! The head applies the final norm, a dense layer, GELU, and another norm before
+//! classification. Only the classifier has a bias.
 
 use crate::error::{Error, Result};
 use crate::json;
@@ -38,8 +40,8 @@ pub struct Config {
 }
 
 impl Config {
-    /// The architecture a Hugging Face `config.json` describes, which must be a ModernBERT
-    /// token classifier with no biases but the classifier's.
+    /// Reads a ModernBERT token classifier architecture from a Hugging Face `config.json`.
+    /// Only the classifier may have a bias.
     pub fn from_json(bytes: &[u8]) -> Result<Config> {
         let root = json::parse(bytes)?;
         let bad = |m: String| Error::Model(format!("The tagger's config.json isn't usable. {m}"));
@@ -132,7 +134,7 @@ impl Config {
 struct Layer {
     /// None for the first layer, which has no norm before attention.
     attn_norm: Option<Vector>,
-    /// q, k and v stacked, `[3 * hidden, hidden]`.
+    /// q, k, and v stacked, `[3 * hidden, hidden]`.
     qkv: PackedWeights,
     out: PackedWeights,
     mlp_norm: Vector,
@@ -141,7 +143,7 @@ struct Layer {
     down: PackedWeights,
 }
 
-/// One trained model, an ensemble's member.
+/// One trained model in the ensemble.
 pub(crate) struct Member {
     /// The token embedding as a matrix of `vocab` outputs by `hidden` inputs, so each row is one
     /// token's vector.
@@ -262,7 +264,7 @@ impl Member {
     }
 }
 
-/// What runs a member, the architecture, the kernels and the pool.
+/// The model configuration, kernels, and thread pool for running one ensemble member.
 pub(crate) struct Runner<'a> {
     pub config: &'a Config,
     pub kernels: &'a Kernels,
@@ -270,10 +272,10 @@ pub(crate) struct Runner<'a> {
 }
 
 impl Runner<'_> {
-    /// The logits of every token of `ids`, `[ids.len(), labels]`. `tap` sees the embeddings'
-    /// output (`"embeddings"`), each layer's (`"layer.0"`, ...), the final norm's
-    /// (`"final_norm"`) and the head's before the classifier (`"head"`), each
-    /// `[tokens, hidden]`.
+    /// Returns the logits for all tokens in `ids` with shape `[ids.len(), labels]`. `tap`
+    /// receives the embedding output (`"embeddings"`), each layer output (`"layer.0"`, ...),
+    /// the final norm output (`"final_norm"`), and the head output before the classifier
+    /// (`"head"`). Each has shape `[tokens, hidden]`.
     pub fn logits(
         &self,
         member: &Member,
@@ -456,8 +458,8 @@ pub(crate) fn gelu(x: f32) -> f32 {
     (0.5 * x * (1.0 + erf(x * std::f64::consts::FRAC_1_SQRT_2))) as f32
 }
 
-/// The error function, by the Chebyshev fit of erfc in Numerical Recipes, whose relative error
-/// is below 1.2e-7, under f32's rounding of GELU's `1 + erf`.
+/// Computes the error function using the Chebyshev fit of erfc from Numerical Recipes.
+/// Relative error is below 1.2e-7, less than the f32 rounding error in GELU's `1 + erf`.
 fn erf(x: f64) -> f64 {
     let z = x.abs();
     let t = 1.0 / (1.0 + 0.5 * z);

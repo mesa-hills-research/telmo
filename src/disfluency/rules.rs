@@ -1,33 +1,33 @@
-//! Rules that delete disfluencies without the model, run beside the filler rules.
+//! Model-independent disfluency rules run alongside the filler rules. Each returns the
+//! positions to delete and looks at most three words beyond each deletion.
 //!
-//! Each rule looks at most three words past the word it deletes, and each gives the positions it
-//! deletes.
-//!
-//! 1. A cut-off word goes when the word after it, hesitations skipped and at most three words on,
-//!    starts with it and goes on past it ("des design", "mic microphone", "it' it's"). A short
-//!    word on the [`WORDS`] list stays ("we were", "use user"), and so does a word the next one
-//!    extends only by a contraction ("that that's", "do don't"). A lone "i" before "it", "is",
-//!    "if" or "in" is cut off too ("i it's").
-//! 2. A cut-off of up to four letters also goes when it resumes after function words or
-//!    hesitations ("th I think the"), unless it's in capitals or punctuation comes between.
-//! 3. A preposition and determiner go when the same preposition and another determiner follow at
-//!    once ("in our in your folder").
-//! 4. A reparandum of one to three words goes with "sorry" set off by commas or "or rather" after
-//!    it, when the repair starts with its first word or is one word ("the red, sorry, the blue
-//!    one").
-//! 5. A two-word phrase said twice in a row loses its first copy ("has to has to fulfil"), unless
-//!    punctuation is inside it or after its first copy, both words are meant doubles ("no no"),
-//!    it holds "and", "or", "but" or "please", or it starts with a backchannel.
-//! 6. A doubled function word loses its first copy ("have to to make it"). "it" and "you" double
-//!    only where the first copy starts a clause, and a particle after an object pronoun stays
+//! 1. A word is cut off if the next word starts with it and continues past it ("des design",
+//!    "mic microphone", "it' it's"). The rule skips hesitations and looks ahead at most three
+//!    words. It keeps short words in [`WORDS`] ("we were", "use user") and words extended only
+//!    by a contraction ("that that's", "do don't"). A lone "i" before "it", "is", "if", or
+//!    "in" also counts as cut off ("i it's").
+//! 2. A fragment of up to four letters is also removed if the word resumes after function
+//!    words or hesitations ("th I think the"). Capitals or intervening punctuation prevent
+//!    this deletion.
+//! 3. A preposition and determiner are removed if the same preposition and another determiner
+//!    follow immediately ("in our in your folder").
+//! 4. A repair marked by "sorry" between commas or by "or rather" can replace a reparandum of
+//!    one to three words. The rule removes the reparandum and the marker if the repair starts
+//!    with the same word or consists of one word ("the red, sorry, the blue one").
+//! 5. A repeated two-word phrase loses its first copy ("has to has to fulfil"). It keeps both
+//!    if punctuation occurs inside the phrase or after the first copy or if both words are
+//!    intentional repeats ("no no"). Phrases starting with a backchannel or containing "and",
+//!    "or", "but", or "please" also keep both copies.
+//! 6. A repeated function word loses its first copy ("have to to make it"). For "it" and
+//!    "you", the first copy must start a clause. A particle after an object pronoun stays
 //!    ("hand them in in a week").
-//! 7. A sentence-opening "so", "well", "yeah", "okay", "oh", "right", "anyway", "alright" or "I
-//!    mean" goes before a clause ("So I think", "Well, we need").
-//! 8. A trailing "so", "and yeah", "but yeah", "so yeah" or "you know" goes, and so do "you know"
-//!    and "I mean" between commas ("we need, you know, a way").
-//! 9. A sentence-opening "so" or "well" also goes before two more words, written any way ("So
-//!    the method is", "So in src/engine.rs"), but not as "so that", "so much" or "well done", nor
-//!    before a marker or a word that answers on its own ("So no.").
+//! 7. The rules remove "so", "well", "yeah", "okay", "oh", "right", "anyway", "alright", or
+//!    "I mean" at the start of a sentence before a clause ("So I think", "Well, we need").
+//! 8. They remove trailing "so", "and yeah", "but yeah", "so yeah", or "you know" and remove
+//!    "you know" and "I mean" between commas ("we need, you know, a way").
+//! 9. They also remove sentence-initial "so" or "well" before two more words regardless of
+//!    spelling ("So the method is", "So in src/engine.rs"). Exceptions are "so that",
+//!    "so much", "well done", and uses before a marker or a standalone answer ("So no.").
 
 use std::collections::HashSet;
 
@@ -142,7 +142,7 @@ const OBJECTS: [&str; 9] = [
 const PREPOSITIONS: &str =
     "to of in on at for from with into onto over under about through by without between";
 const DETERMINERS: &str = "a an the my your our their his her its";
-/// Words a cut-off may resume after, besides prepositions, determiners and the stuttered words.
+/// Words a cut-off may resume after, besides prepositions, determiners, and the stuttered words.
 const RESTART: &str =
     "you it is are was were be been has have had do does did could should would can
 will must might not just only very really also maybe actually like well yeah no so how what when
@@ -272,9 +272,8 @@ fn only(word: &str, allowed: impl Fn(char) -> bool) -> bool {
     !word.is_empty() && word.chars().all(allowed)
 }
 
-/// Whether `word` has a letter or a digit, which makes it a word in any spelling ("the", "café",
-/// "50", "src/engine.rs"). So a spoken form's word or a special word counts as one, however it's
-/// written.
+/// Checks whether `word` contains a letter or digit ("the", "café", "50", "src/engine.rs").
+/// Special words and replacements for spoken forms count regardless of spelling.
 pub(crate) fn is_word(word: &str) -> bool {
     word.chars().any(char::is_alphanumeric)
 }

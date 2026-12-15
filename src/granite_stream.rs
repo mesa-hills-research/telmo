@@ -1,26 +1,27 @@
-//! Streaming transcription with Granite Speech. Audio arrives in pieces, and each update encodes
-//! what is new without running the encoder over the whole utterance again. Like all streaming
-//! in this crate, it is experimental.
+//! Granite Speech transcribes incoming audio without re-encoding the whole utterance at each
+//! update. Streaming is experimental.
 //!
-//! Granite's attention stays inside blocks of 128 frames, 2.56 s in the first block of layers,
-//! 5.12 s in the second and 10.24 s in the rest, so once an attention block is complete, new
-//! audio reaches it only through the convolutions at its edge. An update therefore runs the two
-//! strided layers over their attention blocks that hold new or changed frames, with the edge
-//! frames before them recomputed from cached states, and the other layers over their current
-//! 10.24 s block. Blocks before that are frozen as they were when the next one began. Every
-//! layer keeps its post-attention states, which the next update's convolutions read at the left
-//! edge, and its outputs, which feed the next layer.
+//! Attention is limited to blocks of 128 frames. A block spans 2.56 s in the first strided
+//! layer, 5.12 s in the second, and 10.24 s in the remaining layers. Once a block is full,
+//! new audio affects it only through convolutions at the edge.
 //!
-//! The front end computes each 10 ms frame once its window is in the audio and floors the
-//! features at the loudest frame so far rather than the utterance's. The last update pads the
-//! end of the audio as [`Granite::features`] does, so a single update over a whole utterance
-//! gives exactly what [`Granite::encode`] and [`Granite::frame_ids`] give.
+//! Each strided layer recomputes the attention blocks with new or changed frames. It also
+//! recomputes the preceding edge frames from cached states. The other layers recompute all
+//! unfrozen blocks. By default a block stays active through the first 1.28 s of the next
+//! block. Each layer caches its post-attention states for the next update's left edge
+//! convolutions and its outputs for the next layer.
+//!
+//! The front end computes each 10 ms frame as soon as its window is complete. It sets the
+//! feature floor from the loudest frame so far rather than the loudest in the whole
+//! utterance. The last update pads the audio as [`Granite::features`] does. A single update
+//! over a whole utterance gives exactly the results of [`Granite::encode`] and
+//! [`Granite::frame_ids`].
 
 use crate::granite::{Granite, Scratch, ctc_tokens, timed};
 use crate::granite_features::{FrameBuffers, GraniteFrontEnd};
 use crate::parakeet::Timings;
 
-/// Encoder frames the next block must have before the one before it freezes, unless set.
+/// Default delay before freezing the previous attention block, in encoder frames.
 const DEFAULT_FREEZE_LAG: usize = 16;
 
 /// One layer's cached activations.
@@ -33,8 +34,8 @@ struct LayerCache {
     out: Vec<f32>,
 }
 
-/// The state of one utterance being transcribed while it is spoken. It holds no reference to
-/// the model, which each update takes, so a driver can own both.
+/// The state of one utterance during transcription. Each update borrows the model, so the
+/// driver can own both the model and the stream.
 pub struct GraniteStream {
     front_end: GraniteFrontEnd,
     buffers: FrameBuffers,
@@ -129,10 +130,12 @@ impl GraniteStream {
             .fold(0.0, |m, &p| m.max(p))
     }
 
-    /// Sets how many encoder frames (80 ms each) the next 10.24 s block must have before the one
-    /// before it freezes, 16 (1.28 s) by default. With 0, a block freezes at the first update
-    /// after the next one starts. Each frame of lag costs an update about one frame of encoding
-    /// on average, and buys the frozen block's edge more of the next block as context.
+    /// Sets how long a 10.24 s block stays active after the next block starts. The default is
+    /// 16 encoder frames of 80 ms each (1.28 s). A lag of 0 freezes the block on the first
+    /// update after the next block starts.
+    ///
+    /// Each extra frame gives the edge of the previous block more context. On average it adds
+    /// about one frame of encoding per update.
     pub fn set_freeze_lag(&mut self, frames: usize) {
         self.lag = frames;
     }
@@ -245,10 +248,9 @@ impl GraniteStream {
             return;
         }
 
-        // Rows of the first layer's current attention block are stacked again, so they all take
-        // the floor of the loudest frame so far. When that frame got louder, so are the rows that
-        // the unfrozen frames of the later blocks read, back through the strided blocks'
-        // convolutions and attention blocks.
+        // Restack the first layer's current attention block with the floor set by the loudest
+        // frame so far. If the peak rose, follow the unfrozen frames back through the strided
+        // layers' convolutions and attention blocks. Restack the rows they depend on too.
         let mut first_row = self.rows / ctx * ctx;
         if self.peak > self.floor_peak {
             let mut row = self.frozen;

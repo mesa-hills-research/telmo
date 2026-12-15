@@ -3,9 +3,10 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// The cache directory for an operating system, as `std::env::consts::OS` names it, given its
-/// environment variables. `%LOCALAPPDATA%\telmo` on Windows, `~/Library/Caches/telmo` on macOS
-/// and `$XDG_CACHE_HOME/telmo` or `~/.cache/telmo` elsewhere. Empty variables count as unset.
+/// Returns the cache directory for an OS named by `std::env::consts::OS` and its environment.
+/// Empty variables count as unset. Windows uses `%LOCALAPPDATA%\telmo`, macOS uses
+/// `~/Library/Caches/telmo`, and other systems use `$XDG_CACHE_HOME/telmo` or
+/// `~/.cache/telmo`.
 pub fn dir_for(os: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let var = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = match os {
@@ -20,7 +21,7 @@ pub fn dir_for(os: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathB
     Some(base.join("telmo"))
 }
 
-/// This system's cache directory.
+/// Returns this system's cache directory.
 pub fn dir() -> Result<PathBuf, String> {
     dir_for(std::env::consts::OS, |name| std::env::var_os(name)).ok_or_else(|| {
         let variable = if cfg!(windows) {

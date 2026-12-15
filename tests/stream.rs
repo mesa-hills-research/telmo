@@ -252,9 +252,8 @@ fn check_session(var: &str, special: &SpecialWords) {
     let held = |e: &&Event| matches!(e, Event::Tentative { text, .. } if [".", "?", "!"].contains(&text.as_str()));
     assert!(events.iter().any(|e| held(&e)), "no sentence end was held");
     assert!(text.trim_end().ends_with(['.', '?', '!']), "{text}");
-    // The streamed audio carries noise, a round trip through 48 kHz and the quiet around each
-    // utterance, so a few words come out differently from the clean clips. A lost or repeated
-    // sentence would differ by far more.
+    // Noise, a round trip through 48 kHz, and silence around each utterance change a few
+    // words from the clean clips. Losing or repeating a sentence would change far more.
     assert!(e * 8 <= offline.len());
 
     // The same audio through a stream on its own thread, as fast as it takes it.
@@ -300,18 +299,20 @@ fn granite_streams_a_session_with_special_words() {
     check_session("GRANITE_SPEECH_DIR", &special_words());
 }
 
-/// Streams a golden clip's sentence with a pause of 1 s put in after the words `before`, at the
-/// quietest 10 ms between them and the next word as offline transcription places them, and
-/// returns the settled text.
+/// Streams a golden clip with a 1 s pause after the words in `before` and returns the settled
+/// text. The pause starts at the quietest 10 ms between those words and the next word
+/// according to the offline transcription.
 fn split_by_a_pause(var: &str, clip: &str, before: &str) -> String {
     split_by_a_pause_with(var, var, clip, before, None, None)
 }
 
-/// [`split_by_a_pause`] with the words placed by the model `timing` names (Granite's CTC
-/// frames fall at the words' starts, where Parakeet's come late in a word) and special `words`
-/// set on the stream. With `again`, the audio after the pause starts over from the word after
-/// `again`, so the words from there to the pause are said twice ("...and he recalled the | he
-/// recalled the words").
+/// Runs [`split_by_a_pause`] with special `words` on the stream and word timings from the
+/// model named by `timing`. Granite places CTC frames at the start of words. Parakeet places
+/// frames late in each word.
+///
+/// With `again`, playback after the pause resumes at the word following `again`. The words
+/// between that point and the pause repeat ("...and he recalled the | he recalled the
+/// words").
 fn split_by_a_pause_with(
     var: &str,
     timing: &str,
@@ -467,9 +468,9 @@ fn parakeet_cuts_a_restart_across_a_short_pause() {
     check_restart_across_a_short_pause("PARAKEET_TDT_DIR");
 }
 
-/// Granite's probability of a sentence end at this pause spliced into read speech is 0.06 to
-/// 0.19, far above the 0.003 it takes to keep the mark, so the period stays where the sentence
-/// goes on. A threshold that joined it would also join real sentences.
+/// Granite assigns a sentence-end probability of 0.06 to 0.19 to this pause spliced into read
+/// speech. That exceeds the 0.003 threshold, so the period stays even though the sentence
+/// continues. A threshold high enough to join these words would also join separate sentences.
 #[test]
 #[ignore = "needs the model files, and shows the sentence-end threshold's trade-off"]
 fn granite_keeps_a_period_at_a_pause_spliced_after_a_phrase() {

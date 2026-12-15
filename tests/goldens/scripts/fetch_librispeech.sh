@@ -1,6 +1,7 @@
 #!/bin/sh
-# Fetch LibriSpeech test-clean and test-other (OpenSLR 12, CC BY 4.0), each into its own new directory,
-# check the md5 that OpenSLR publishes, and extract in place.
+# Fetch LibriSpeech test-clean and test-other (OpenSLR 12, CC BY 4.0) into separate new
+# directories. Check each archive against the MD5 published by OpenSLR and extract it in
+# place.
 set -eu
 DL=${DATA:?set DATA to the data folder}/dl
 for set in test-clean:32fa31d27d2e1cad72775fee3f4849a9 test-other:fb5a50374b501bb3bac4815ee91d3135; do

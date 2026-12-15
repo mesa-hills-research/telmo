@@ -1,10 +1,13 @@
-//! Whisper's multilingual text normalizer, `BasicTextNormalizer()` in
-//! `whisper/normalizers/basic.py` of github.com/openai/whisper (MIT), ported from Python.
+//! A Rust port of Whisper's multilingual text normalizer. The Python original is
+//! `BasicTextNormalizer()` in `whisper/normalizers/basic.py` at github.com/openai/whisper
+//! (MIT).
 //!
-//! It lowercases the text, removes words in brackets and parentheses, applies NFKC, turns every
-//! mark, symbol and punctuation character into a space, lowercases again and collapses runs of
-//! whitespace into one space. The NFKC tables in `unicode-nfkc.tsv` and the character classes come
-//! from the `unicodedata` of Python 3.14 (Unicode 16.0), so the output matches that Python's.
+//! The normalizer lowercases the text, removes words in brackets and parentheses, and applies
+//! NFKC. It replaces marks, symbols, and punctuation with spaces. Then it lowercases the text
+//! again and collapses runs of whitespace into single spaces.
+//!
+//! The NFKC tables in `unicode-nfkc.tsv` and the character classes come from Python 3.14's
+//! `unicodedata` (Unicode 16.0), so the output matches that version of Python.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -118,8 +121,8 @@ fn compose(a: char, b: char) -> Option<char> {
     tables().compositions.get(&(a, b)).copied()
 }
 
-/// Unicode normalization form KC, which is full compatibility decomposition, canonical ordering
-/// of combining marks, then canonical composition.
+/// Applies Unicode normalization form KC. Full compatibility decomposition comes first,
+/// followed by canonical ordering of combining marks and canonical composition.
 pub fn nfkc(s: &[char]) -> Vec<char> {
     let mut chars = Vec::with_capacity(s.len());
     for &c in s {

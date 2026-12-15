@@ -1,38 +1,45 @@
-//! Fillers a transcript can leave out, for dictation. English is the only language so far.
+//! Optional filler removal. Only English dictation is supported.
 //!
-//! Two kinds of words go.
+//! The rules remove two kinds of words. The first is a hesitation like um, umm, uh, uhh, uhm,
+//! er, erm, ah, hm, hmm, mm, or mmm. Longer spellings count too. The hesitation must be a
+//! whole word in lowercase or with one capital.
 //!
-//! - A hesitation sound such as um, umm, uh, uhh, uhm, er, erm, ah, hm, hmm, mm or mmm, or a longer
-//!   spelling of one, the whole word in lower case or with one capital. "mm" after a number
-//!   stays, as millimetres, and so does a word in capitals (UM), as an acronym. "Ah" with a
-//!   capital stays too. It's usually the interjection ("Ah, that's why"), and a hesitation a
-//!   model writes with a capital, as at a sentence's start, stays with it on purpose.
-//! - The first of two adjacent copies of a word that can't end a clause, in any case, with a comma
-//!   or a hesitation between them or nothing ("the the", "I, I", "it's it's"). A period, question
-//!   mark or exclamation mark between them keeps both. The words are a, an, the, and, or, but, I,
-//!   my, our, your, their, we, they, he, she, it's, that's, there's, what's, let's, I'm, we're,
-//!   they're, you're, he's, she's, I've, we've, they've, you've, I'll, we'll, they'll, you'll and
-//!   it'll.
+//! Telmo keeps "mm" after a number as millimetres and treats all capitals (UM) as an acronym.
+//! Capitalized "Ah" usually signals an interjection ("Ah, that's why"). Keeping it also
+//! deliberately preserves a hesitation written that way at the start of a sentence or
+//! elsewhere.
 //!
-//! A quoted word stays, as a mention ("I often go “Um, so”", "'um'"). That's a word from an opening
-//! quote mark to the closing one of its kind, or to the end of the text when none comes. A closing
-//! mark alone ("uh'") quotes nothing, and neither does a straight single mark or ’ standing alone
-//! (a recognizer writes one as noise), the apostrophe of an elision ("'cause") or that of a
-//! contraction's ending written apart ("we 'll"). Both copies stay when a quote mark, bracket
-//! or sentence end comes between them, also on a removed hesitation. Every word of a special word
-//! or a spoken form's word stays wherever the whole of it occurs. Every other word stays as
-//! written, so "uh-huh", "oh", "very very", "had had", "it it", repeats of several words, false
-//! starts and words such as "like" or "you know" are left alone.
+//! The second rule removes the first of two consecutive copies of a word that can't end a
+//! clause ("the the", "I, I", "it's it's"). Case doesn't matter. A comma or hesitation can
+//! separate the copies. The rule applies to these words:
 //!
-//! Punctuation on a removed word goes with it, except a sentence end, which moves to the word
-//! before ("We go there um. And then" becomes "We go there. And then"). A hesitation set off by
-//! commas takes the comma before it too when the word before never ends a phrase, which is a, an,
-//! the, my, our, your, their, its, and, or and but ("click the, uh, little arrow" becomes "click
-//! the little arrow"), since that comma marks the pause. After any other word the comma stays
-//! ("Okay, um, so" becomes "Okay, so", and "Do we, um, is it necessary?" becomes "Do we, is it
-//! necessary?"). When the removed word had a capital at the start of a sentence, the next word
-//! takes it if it's in lower case and isn't a special word ("Um, so I think" becomes "So I
-//! think").
+//! - a, an, the, and, or, but, I, my, our, your, their, we, they, he, she
+//! - it's, that's, there's, what's, let's, I'm, we're, they're, you're, he's, she's
+//! - I've, we've, they've, you've, I'll, we'll, they'll, you'll, it'll
+//!
+//! A quote mark, bracket, period, question mark, or exclamation mark between the copies
+//! preserves both. This includes punctuation on a removed hesitation.
+//!
+//! Quoted words count as mentions and stay ("I often go “Um, so”", "'um'"). A quote runs from
+//! an opening mark to its matching closing mark or the end of the text. A closing mark alone
+//! ("uh'") doesn't protect a word. Neither ' nor ’ opens a quote on its own because
+//! recognizers can insert one as noise. Apostrophes in elisions ("'cause") and separate
+//! contraction endings ("we 'll") don't open quotes either.
+//!
+//! Telmo preserves every word of a complete special word or written replacement for a spoken
+//! form. Other words stay as written. This includes "uh-huh", "oh", "very very", "had had",
+//! "it it", repeated phrases, false starts, and expressions like "like" or "you know".
+//!
+//! Removing a word also removes its punctuation except for a sentence-ending mark. That mark
+//! moves to the preceding word ("We go there um. And then" becomes "We go there. And then").
+//! If a deleted word started a sentence with a capital, Telmo capitalizes the next word if
+//! it's lowercase and not a special word ("Um, so I think" becomes "So I think").
+//!
+//! When commas surround a hesitation, Telmo removes the first comma if it marks a pause
+//! within a phrase ("click the, uh, little arrow" becomes "click the little arrow"). This
+//! applies after "a", "an", "the", "my", "our", "your", "their", "its", "and", "or", or
+//! "but". After any other word the comma stays. "Okay, um, so" becomes "Okay, so" and
+//! "Do we, um, is it necessary?" becomes "Do we, is it necessary?".
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -63,11 +70,10 @@ pub(crate) const REPEATED: [&str; 35] = [
 
 const SENTENCE_END: [char; 3] = ['.', '?', '!'];
 
-/// Words that never end a phrase, so a comma after one before a removed hesitation set off by
-/// commas is the pause's. They're the articles, the possessive determiners and the three
-/// coordinating conjunctions. A pronoun, a preposition or an auxiliary can end one when the
-/// speaker starts over ("Do we, um, is it necessary?", "fond of, um, you could"), and then the
-/// comma marks the break.
+/// Words that never end a phrase. After an article, possessive determiner, or one of these
+/// three coordinating conjunctions, the first comma around a hesitation marks a pause. A
+/// pronoun, preposition, or auxiliary can end a phrase if the speaker starts over. In "Do we,
+/// um, is it necessary?" and "fond of, um, you could" the comma marks that break.
 const PHRASE_GOES_ON: [&str; 11] = [
     "a", "an", "the", "my", "our", "your", "their", "its", "and", "or", "but",
 ];
@@ -127,9 +133,10 @@ impl Context {
         context
     }
 
-    /// The context of `text` after `carried`, the settled text of a stream's previous utterance,
-    /// whose last word and spelling tail go on but whose open quotes don't, so a mark that never
-    /// closed can't keep the rest of the stream's fillers.
+    /// Builds context for `text` using the settled text `carried` from the previous
+    /// utterance. The last word and the suffix used for spelling matches carry over, but open
+    /// quotes don't. Otherwise an unclosed quote could protect every filler in the rest of
+    /// the stream.
     pub fn after_carried(carried: &str, text: &str) -> Context {
         let mut context = Context::after(carried);
         context.open = [false; 2];
@@ -157,10 +164,10 @@ impl Context {
     }
 }
 
-/// The spellings a transcript keeps as they are, the special words and spoken forms' words. A
-/// word goes nowhere where its whole spelling occurs, and the first word of a spelling keeps its
-/// case anywhere. With spoken symbols written, so does a word written as code, such as a path or
-/// a flag.
+/// Protected spellings include special words and written replacements for spoken forms. Every
+/// complete match keeps all its words. Its first word keeps its case anywhere. When symbol
+/// conversion is enabled, words written as code also keep their case, including paths and
+/// flags.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Protected {
     /// Each spelling's words in lower case, by its first word.
@@ -189,9 +196,9 @@ impl Protected {
         Protected { code: true, ..self }
     }
 
-    /// Which of `words`, after the words `before` without their punctuation, are part of a
-    /// spelling that occurs whole among them, one that began in `before` included, or written
-    /// as code when code words stay.
+    /// Marks words in complete spelling matches. The preceding words in `before` have no
+    /// punctuation and may contain the start of a match. Also marks code when code protection
+    /// is enabled.
     pub fn words(&self, before: &[String], words: &[&str]) -> Vec<bool> {
         let mut covered = self.spelled(before, words);
         if self.code {
@@ -246,7 +253,7 @@ impl Protected {
     }
 }
 
-/// `word` in lower case without the punctuation, quotes or brackets at its ends.
+/// `word` in lower case without the punctuation, quotes, or brackets at its ends.
 fn bare(word: &str) -> String {
     let edge = |c: char| {
         SENTENCE_END.contains(&c)
@@ -258,8 +265,8 @@ fn bare(word: &str) -> String {
 }
 
 impl Fillers {
-    /// The fillers of a language given as an ISO 639-1 code, with or without a region (`en`,
-    /// `en-GB`), or none if Telmo has no rules for it.
+    /// Returns rules for an ISO 639-1 code with or without a region (`en`, `en-GB`). Returns
+    /// `None` for unsupported languages.
     pub fn for_language(code: &str) -> Option<Fillers> {
         let language = code.split(['-', '_']).next()?.to_ascii_lowercase();
         (language == "en").then_some(Fillers {
@@ -267,7 +274,7 @@ impl Fillers {
         })
     }
 
-    /// `text` without these fillers, its words separated by single spaces.
+    /// Removes fillers from `text` and separates the remaining words with single spaces.
     pub fn remove(&self, text: &str) -> String {
         let words: Vec<&str> = text.split_whitespace().collect();
         let edits = self.plan(&Context::default(), &words, &Protected::default());
@@ -295,8 +302,8 @@ impl Fillers {
         out
     }
 
-    /// What happens to each of `words`, which follow a text that can't change, whose `context`
-    /// this is. Words of a `protected` spelling stay as they are.
+    /// Plans edits to `words` after the settled `context`. Leaves `protected` spellings
+    /// unchanged.
     pub(crate) fn plan(
         &self,
         context: &Context,
@@ -595,9 +602,9 @@ pub(crate) fn is_hesitation(word: &str, previous: Option<&str>) -> bool {
     sound && !(lower.starts_with("mm") && previous.is_some_and(is_number))
 }
 
-/// Which of the words split as `parts` are quoted, with a quote of each kind `open` before
-/// them. A quote runs from an opening mark to the closing mark of its kind, or to the end of the
-/// text when none comes, so whether a word is quoted depends only on the words before it.
+/// Marks quoted words in `parts` starting with the quote state in `open`. Each quote runs
+/// from the opening mark to a matching closing mark or the end of the text. No lookahead is
+/// needed.
 fn quoted(mut open: [bool; 2], parts: &[(&str, &str, &str)]) -> Vec<bool> {
     parts
         .iter()
@@ -612,15 +619,17 @@ fn quoted(mut open: [bool; 2], parts: &[(&str, &str, &str)]) -> Vec<bool> {
         .collect()
 }
 
-/// Opens the quotes that a word with punctuation `lead` and `trail` around its letters `core`
-/// opens, and gives the kinds it closes after it. An opening mark is one before the letters, or a
-/// mark standing alone with no quote of its kind open, except a straight single mark or ’, which a
-/// recognizer writes alone as noise and typography never opens a quote with. An apostrophe right
-/// before an elision ("'cause") or a contraction's ending written apart ("we 'll") belongs to the
-/// word instead, and a straight or right single mark there is taken for one. Other marks, such as
-/// ‘ and ‹, are only ever quote marks. A closing mark is one after the letters, or standing alone,
-/// with a quote of its kind open, so a closing mark with no quote open ("uh'", "students'") does
-/// nothing.
+/// Updates open quotes for a word with letters `core` and punctuation `lead` and `trail`.
+/// Returns the kinds of quotes that close after this word.
+///
+/// A mark before the letters opens a quote. A standalone mark opens one if none of its kind
+/// is open, except for ' or ’. Recognizers insert those as noise and typography doesn't use
+/// them alone to open a quote. Before an elision ("'cause") or a separate contraction ending
+/// ("we 'll"), either mark counts as an apostrophe. Other marks like ‘ and ‹ are always quote
+/// marks.
+///
+/// A mark after the letters or on its own closes an open quote of its kind. A trailing mark
+/// with no open quote ("uh'", "students'") has no effect.
 fn quote_marks(open: &mut [bool; 2], lead: &str, core: &str, trail: &str) -> [bool; 2] {
     let lead = match lead.strip_suffix(APOSTROPHES) {
         Some(rest) if ELIDED.contains(&core.to_lowercase().as_str()) => rest,
@@ -658,7 +667,7 @@ const ELIDED: [&str; 20] = [
     "round", "s", "t", "til", "tis", "twas", "ve",
 ];
 
-/// Whether `word` is a number such as 5, 2.5 or 1,000.
+/// Whether `word` is a number such as 5, 2.5, or 1,000.
 fn is_number(word: &str) -> bool {
     word.ends_with(|c: char| c.is_ascii_digit())
         && word
@@ -803,7 +812,7 @@ mod tests {
             ("Thank you, um, you saved me", "Thank you, you saved me"),
             ("No, um, the other file", "No, the other file"),
             ("Okay, hmm, so the first step", "Okay, so the first step"),
-            // A speaker who starts over leaves a pronoun, a discourse marker or a preposition
+            // A speaker who starts over leaves a pronoun, a discourse marker, or a preposition
             // before the break, and a model writes the comma there.
             ("Do we, um, is it necessary?", "Do we, is it necessary?"),
             ("Like, um, if you can", "Like, if you can"),

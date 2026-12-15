@@ -1,12 +1,14 @@
 //! Sample-rate conversion with a polyphase windowed-sinc filter.
 //!
-//! The ratio of the two rates is reduced by their greatest common divisor to `up / down`, so
-//! 48 kHz to 16 kHz is 1 to 3 and 44.1 kHz to 16 kHz is 160 to 441. Each output sample is the dot
-//! product of the latest input samples with one of `up` phases of a sinc lowpass filter shaped
-//! by a Kaiser window. The filter keeps 90% of the band below the lower rate's Nyquist frequency
-//! and attenuates the rest by at least 80 dB. For a 16 kHz output that keeps 0 to 7.2 kHz and
-//! removes 8 kHz and above, and for 8 kHz upsampled to 16 kHz it keeps 0 to 3.6 kHz and removes
-//! the images from 4 kHz up.
+//! Dividing both rates by their greatest common divisor gives the ratio `up / down`.
+//! Converting 48 kHz to 16 kHz gives 1/3. For 44.1 kHz to 16 kHz the ratio is 160/441. Each
+//! output sample is the dot product of the latest input samples with one of `up` phases of a
+//! Kaiser-windowed sinc low-pass filter.
+//!
+//! The passband covers 90% of the range up to the lower Nyquist frequency. The stopband
+//! starts at that frequency and has at least 80 dB of attenuation. Downsampling to 16 kHz
+//! preserves 0 to 7.2 kHz and rejects 8 kHz and above. Upsampling from 8 to 16 kHz preserves
+//! 0 to 3.6 kHz and removes the images from 4 kHz up.
 
 use std::f64::consts::PI;
 
@@ -16,8 +18,8 @@ const PASSBAND: f64 = 0.9;
 /// The stopband attenuation the filter is designed for, in dB. It leaves a margin above the
 /// 80 dB the filter has to reach, since Kaiser's formulas are approximations.
 const DESIGN_ATTENUATION_DB: f64 = 90.0;
-/// The taps of each phase are padded with zeros to a multiple of this, the number of
-/// independent sums in the dot product.
+/// Number of independent sums in the dot product. Zero padding extends each phase to a
+/// multiple of this many taps.
 const LANES: usize = 8;
 
 /// A streaming resampler from one integer rate to another.
@@ -300,10 +302,10 @@ mod tests {
         }
     }
 
-    /// The amplitude, relative to the input's, of the component at `out_hz` (signed, an
-    /// integer multiple of 10 Hz) in the output for a complex exponential at `in_hz`
-    /// (a multiple of 10 Hz too). The output is measured over 0.1 s after a 20 ms margin, which
-    /// holds a whole number of periods of every component, so each lands in one DFT bin.
+    /// Measures the amplitude at `out_hz` relative to a complex exponential input at `in_hz`.
+    /// Both frequencies are multiples of 10 Hz and `out_hz` can be negative. Measurement
+    /// begins after 20 ms and lasts 0.1 s. Each component completes a whole number of periods
+    /// in that time and falls in a single DFT bin.
     fn gain(from: u32, to: u32, in_hz: i64, out_hz: i64) -> f64 {
         let len = from as usize * 14 / 100;
         let from_i = from as i64;
@@ -341,9 +343,9 @@ mod tests {
         stopband_db: f64,
     }
 
-    /// The passband's ripple (largest gain minus smallest, in dB) from 10 Hz to 90% of the
-    /// lower Nyquist frequency, and the stopband's attenuation (the smallest, in dB) of
-    /// everything at or above that Nyquist frequency, on a 10 Hz grid.
+    /// Measures passband ripple and minimum stopband attenuation in dB on a 10 Hz grid.
+    /// Ripple is the difference between maximum and minimum gain from 10 Hz to 90% of the
+    /// lower Nyquist frequency. The stopband starts at that Nyquist frequency.
     fn measure(from: u32, to: u32) -> Response {
         let nyquist = from.min(to) as i64 / 2;
         let pass_edge = nyquist * 9 / 10;

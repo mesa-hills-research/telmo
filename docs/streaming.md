@@ -1,9 +1,10 @@
 # Streaming
 
-`Stream` transcribes audio as it arrives, on a thread of its own. Push audio in pieces of any
-size at any sample rate, and text comes back as events. Settled words never change and are
-appended in order. The tentative words after them are replaced by each pass. Streaming is
-experimental, so its API and behaviour may change in any release.
+`Stream` transcribes incoming audio on a separate thread. Push chunks of any size at any sample
+rate. The stream returns text as events. Settled words never change. Each pass appends newly
+settled words in order and replaces the tentative text after them.
+
+Streaming is experimental. Its API and behaviour may change in any release.
 
 ```rust
 use std::sync::Arc;
@@ -17,86 +18,127 @@ let stream = Stream::start(model, config, |event| match event {
     Event::Tentative { text, .. } => eprintln!("[{text}]"),
     _ => {}
 });
-// For each piece of microphone audio:
+// Push each chunk of microphone audio as it arrives.
 stream.push(&samples);
-// At the end:
+// After the last chunk, wait for the remaining events.
 stream.finish()?;
 ```
 
 ## How it works
 
-1. The audio is resampled to 16 kHz and split into utterances by voice activity. An utterance
-   starts after 150 ms above an adaptive noise floor and keeps the 300 ms before that. The
-   floor starts at the quietest of the first 300 ms, or of all the audio when it ends sooner.
-   Audio that opens in the middle of a word keeps that word when speech is found in its first
-   2 s, since its first utterance then starts at the first sample. An utterance ends after
-   600 ms below the floor once the model has heard no word in the last 400 ms, and one longer
-   than 30 s is cut at its quietest point. When the next onset comes at most 2 s after the
-   last utterance's speech ended, the stream also keeps the 2 s of audio before the next
-   utterance, the end of the last one and the pause (step 5).
-2. Passes over the current utterance run at least `min_interval` (0.5 s) apart, and at least
-   1.5 times the last pass's duration apart, so a slow computer shows tentative text less often
-   instead of falling behind.
-3. Parakeet re-encodes the utterance so far, decodes it from its start, and keeps the tokens
-   after the settled text. With less of the utterance before it, a window that starts in the
-   middle of a sentence sometimes decodes to nothing. Granite keeps its encoder's state and
-   recomputes only the attention blocks new audio reaches, keeping the previous 10.24 s block
-   live until the next one has 1.28 s.
-4. A word settles once two passes in a row agree on it and on every word before it, it ends a
-   second before the audio does, and the model has heard a word after it. Parakeet's hypothesis
-   of a word can still change until it has heard several seconds after it, and often hears a word
-   said twice ("yeah, yeah") as one before then. So with Parakeet a word must end 4 s before the
-   audio does, and nothing settles before the utterance has 3 s of audio. Past 30 s of audio the
-   margin is 1 s again, since a window can then start inside the utterance, where Parakeet
-   sometimes hears nothing. That happens with an UtteranceStream fed more than 30 s, and with an
-   utterance that goes on after voice activity ended it because the model still heard a word
-   there, since voice activity counts its 30 s from the new start. On 1,695 streamed AMI meeting
-   clips holding a word said twice, Parakeet wrote both copies of 96.4% of those doubles with the
-   4 s margin against 94.4% with 1 s, and a word settled a median 4.0 s after it ended instead of
-   1.3 s. Tentative text shows as early as before. When the utterance ends, a last pass settles
-   everything. With a list that leaves out [disfluencies](disfluencies.md), nothing settles
-   before then, and the last pass settles the whole utterance cleaned.
-5. A sentence end that closes an utterance stays tentative until the next utterance's first words
-   settle, or the stream finishes, since a pause can split a sentence. After a pause of at most 2 s,
-   the pass that first settles the next utterance's words also decodes, once, the 2 s of audio
-   before it with up to its first 3 s, so the model hears both sides of the pause, and the mark
-   follows what it hears there. With Parakeet the mark stays if Parakeet writes a sentence end in
-   the pause. Granite seldom writes one at a pause whose both sides it hears, even between
-   sentences, so the mark stays if Granite's probability of a sentence end on the pause's frames
-   reaches 0.003. That threshold was chosen on dictation and on the AMI windows below, where it gets
-   as many pauses right as 0.0003, the best value on the same meetings' pauses decoded offline.
-   Where the sentence goes on, the next utterance's first word takes the case the model gave it
-   there when the model wrote the same word, passing over hesitations before it, so "Sometimes"
-   after "because" becomes "sometimes". After a longer pause the mark goes when the next words
-   start with a comma or a lower-case word that joins words, such as "and", "rather", "of" or
-   "which", and stays otherwise. Either way, a new sentence's first word gets a capital where the
-   model wrote it in lower case. Unless the speaker starts over, only the mark and the case
-   change, and the words are the ones the passes settled. After a pause of any length, when the
-   next utterance's first words say the last words before the pause again, after a hesitation or
-   an editing word if any ("we should ship it, I guess.", then "Well, I guess we should"), the
-   sentence goes on, whatever the model heard. A comma marks the pause, and with a tagger the copy
-   and the words before it go instead ("we should ship it, I guess we should"). A copy counts only
-   where the clause was cut short, so "the budget.", then "The budget is", and echoes such as
-   "Okay.", then "Okay", keep their sentence ends. Streamed, the text at short pauses then had the
-   mark and the case right this often.
+Use `Streamer` instead of `Stream` if you want to schedule passes yourself. It does the same work
+without starting a thread.
 
-   | | Granite, before | Granite, after | Parakeet, before | Parakeet, after |
-   |---|---:|---:|---:|---:|
-   | 47 AMI windows, pauses AMI's punctuation places (140, 128) | 50.0% | 65.0% | 68.8% | 76.6% |
-   | IS1009's turns joined with pauses (246, 59) | 78.9% | 80.5% | 83.1% | 84.7% |
+### Detecting speech
 
-`Streamer` is the same machinery without the thread, for callers that decide themselves when
-passes run.
+Telmo resamples the audio to 16 kHz and uses voice activity to split it into utterances. The
+noise floor adapts to the audio. Its initial value is the level of the quietest frame in the
+first 300 ms or in the entire recording if it's shorter.
+
+An utterance starts after 150 ms above the start threshold relative to the noise floor. Telmo
+keeps the 300 ms before the onset. If the recording opens mid-word, Telmo starts at the first
+sample when the first frame exceeds the start threshold and speech is detected in the first
+2 s without a pause of 600 ms or more.
+
+An utterance ends after 600 ms below the end threshold if the model hasn't heard a word in
+the last 400 ms. At 30 s the detector cuts the utterance at the quietest point in the last
+2 s. If speech resumes within 2 s of the end of the previous speech, Telmo also keeps the 2 s
+before the next utterance. This includes the end of the previous utterance and the pause.
+
+### Transcribing an utterance
+
+By default, passes start at least `min_interval` (0.5 s) apart and at least 1.5 times the duration
+of the previous pass apart. A slower computer updates tentative text less often rather than
+falling behind.
+
+Parakeet re-encodes the utterance so far and decodes it from the start. It keeps only the tokens
+after the settled text. Starting the window mid-sentence can leave Parakeet with too little
+context to produce any tokens.
+
+Granite saves the encoder state and recomputes only the attention blocks affected by new audio.
+The previous 10.24 s block stays active through the first 1.28 s of the next block.
+
+### When words settle
+
+A word can settle during the utterance once all three conditions hold:
+
+- Two consecutive passes agree on the word and every word before it.
+- At least 1 s of audio follows the word.
+- The model has heard another word after it.
+
+Parakeet can still change its prediction several seconds after a word ends. In particular, it
+often transcribes a repeated word ("yeah, yeah") only once. Parakeet therefore needs at least
+4 s of audio after each word. Nothing settles until the utterance contains 3 s of audio.
+
+After 30 s the margin returns to 1 s because a window can start mid-utterance and Parakeet
+may produce no tokens. This happens if you feed more than 30 s to an `UtteranceStream` or if
+the model still hears a word where the voice activity detector ended the utterance. In the
+latter case the utterance continues but the detector counts 30 s from the new start.
+
+On 1,695 streamed AMI meeting clips with a repeated word, Parakeet wrote both copies 96.4% of
+the time with the 4 s margin and 94.4% with 1 s. The median delay from the end of a word until
+it settled rose from 1.3 s to 4.0 s. Tentative text appeared just as early.
+
+The final pass settles all words when the utterance ends. If the special words list enables
+[disfluency removal](disfluencies.md), all words stay tentative until that pass settles the
+cleaned transcript.
+
+### Punctuation at pauses
+
+A pause can split a sentence. The punctuation mark that ends an utterance stays tentative until
+the first words of the next utterance settle or the stream finishes.
+
+After a pause of at most 2 s, the pass that first settles words in the next utterance decodes
+both sides of the pause together once. It uses the 2 s before the utterance and up to the first
+3 s of the utterance itself.
+
+- Parakeet keeps the mark if it predicts a sentence end in the pause.
+- Granite rarely predicts a sentence end when it hears both sides of a pause, even between
+  sentences. Telmo keeps the mark if the probability of a sentence end reaches 0.003 on the
+  frames in the pause. Dictation and the AMI windows below were used to choose this threshold.
+  On those windows it gets as many pauses right as 0.0003, the best threshold for offline
+  decoding of the pauses in the same meetings.
+
+If the sentence continues, Telmo uses the capitalization from that extra pass for the first
+word of the next utterance. It skips any leading hesitations and changes the case only if the
+model produced the same word. For example, "Sometimes" after "because" becomes "sometimes".
+
+After a longer pause Telmo removes the mark if the next text starts with a comma or a
+lowercase connecting word like "and", "rather", "of", or "which". Otherwise it keeps the mark.
+After either kind of pause Telmo capitalizes a lowercase word if it starts a new sentence.
+
+Unless the speaker starts over, the words stay as the passes settled them. Only the punctuation
+mark and capitalization change.
+
+In a restart the speaker repeats the last words of an unfinished clause after the pause.
+A hesitation or editing word may precede the repeat. For example, "we should ship it, I guess."
+might be followed by "Well, I guess we should".
+
+A restart continues the sentence regardless of the length of the pause or the model's
+prediction. Telmo marks the pause with a comma. With a tagger it removes the copy and the
+words before it instead ("we should ship it, I guess we should"). A repeated phrase after a
+complete clause ("the budget." then "The budget is") or an echo ("Okay." then "Okay") keeps
+the sentence boundary.
+
+The table shows how often the stream got both punctuation and capitalization right at short
+pauses.
+
+| | Granite, before | Granite, after | Parakeet, before | Parakeet, after |
+|---|---:|---:|---:|---:|
+| 47 AMI windows, pauses marked by AMI punctuation (140, 128) | 50.0% | 65.0% | 68.8% | 76.6% |
+| IS1009 turns joined with pauses (246, 59) | 78.9% | 80.5% | 83.1% | 84.7% |
 
 ## Latency and accuracy
 
-Ten recordings of about two minutes each, made of consecutive LibriSpeech test-clean or
-test-other utterances with pauses of 0.8 to 2 s and quiet noise (163 utterances in all), were
-replayed in real time at 48 kHz in 20 ms pieces, on 5 threads of an otherwise idle AMD EPYC 7642,
-with `TELMO_ISA=avx2`. `examples/stream` builds and replays such recordings
-(`stream run MODEL sessions.tsv --threads 5 --realtime`). The last column is Parakeet with the
-1 s settle margin it had before the 4 s floor, measured on the same machine at the same time.
-Granite's figures were the same then.
+The test replayed ten recordings of about two minutes each in real time at 48 kHz in 20 ms
+chunks. Each recording combined consecutive LibriSpeech test-clean or test-other utterances
+with pauses of 0.8 to 2 s and low background noise. There were 163 utterances in all.
+
+The runs used 5 threads on an otherwise idle AMD EPYC 7642 with `TELMO_ISA=avx2`.
+`examples/stream` builds and replays these recordings
+(`stream run MODEL sessions.tsv --threads 5 --realtime`). The last column shows Parakeet with
+its previous 1 s margin instead of the 4 s minimum. Both runs used the same machine at the
+same time. Granite's results were unchanged.
 
 | | Granite, int8 | Parakeet, q8_0 | Parakeet, 1 s margin |
 |---|---:|---:|---:|
@@ -109,25 +151,29 @@ Granite's figures were the same then.
 | WER offline, on the same utterances | 2.15% | 2.44% | 2.44% |
 | CPU | 1.6 cores | 2.0 cores | 2.0 cores |
 
-The table was measured before the stream decided sentence ends at short pauses (step 5), which costs
-one extra decode of up to 5 s of audio per utterance after such a pause. Replayed beside the stream
-without it, with the simulated clock on [the shared machine](measurements.md#machine) while other
-work loaded it, words settled 0.22 s later at the median with Parakeet. Granite's difference was
-smaller than the 0.2 s by which two runs of the same stream differed under that load, so these
-figures are approximate. The words stayed the same, apart from the few that differ between any two
-runs.
+These measurements predate the extra pass for [punctuation at pauses](#punctuation-at-pauses).
+After a short pause this pass decodes up to 5 s of audio once per utterance. In a side-by-side
+replay with a simulated clock, Parakeet's words settled a median of 0.22 s later with the
+extra pass.
 
-The offline row transcribes each utterance the stream found in one go. The words have settled
-when the utterance ends, and most of that wait is the 600 ms of quiet that ends it. A sentence
-end that closes the utterance settles later, with the next utterance's first words, or when the
-stream finishes. Passes run at least 0.5 s apart by default (`StreamConfig::min_interval`). Passes
-further apart show the first word later, replace fewer tentative words and use less CPU. The 4 s
-margin leaves the first tentative word and the end of an utterance where they were, since the
-last pass settles everything, and words stay tentative longer, so more of them are replaced.
+Other work kept [the shared machine](measurements.md#machine) busy during the replay, so the
+figures are approximate. Under that load, two runs of the same stream differed by 0.2 s. The
+difference for Granite was smaller than that. The transcripts differed by only the few words
+that normally vary between runs.
 
-FLEURS recordings of six or seven test utterances per language gave these word error rates, where
-a single word moves a figure by about a point. Offline here means transcribing the original
-clips.
+The offline comparison uses a single pass over each utterance detected by the stream. In the
+stream, words settle by the end of the utterance. Most of the wait is the 600 ms of quiet
+that marks the end. A sentence-ending mark at the end of an utterance settles with the first
+words of the next utterance or when the stream finishes.
+
+By default passes run at least 0.5 s apart (`StreamConfig::min_interval`). A longer interval
+delays the first word but reduces CPU use and the number of tentative words replaced. The
+4 s margin leaves words tentative longer, so more of them change. It doesn't delay the first
+tentative word or the end of the utterance because the final pass settles all words.
+
+The table shows word error rates on FLEURS recordings of six or seven test utterances per
+language. A single word changes the rate by about one percentage point. The offline results
+here use the original clips.
 
 | Language | Granite, streamed | Granite, offline | Parakeet, streamed | Parakeet, offline |
 |---|---:|---:|---:|---:|
@@ -135,7 +181,9 @@ clips.
 | Spanish | 5.9% | 5.3% | 5.3% | 4.6% |
 | French | 14.4% | 8.1% | 13.2% | 7.5% |
 
-The French recording starts with a clip about 35 dB quieter than the others, barely above the
-added noise, and voice activity missed its first second. Clicks and breaths before the speech in
-some FLEURS clips start an utterance early, so the first word takes longer there, a median of
-0.76 s with Granite and 1.27 s with Parakeet, and 2.9 s and 2.3 s at the 90th percentile.
+The first clip in the French recording was about 35 dB quieter than the others and barely
+above the added noise. The voice activity detector missed its first second.
+
+Clicks and breaths before speech can trigger an early start in some FLEURS clips. This
+increases the wait for the first word. The median was 0.76 s for Granite and 1.27 s for
+Parakeet. The 90th percentiles were 2.9 s and 2.3 s respectively.

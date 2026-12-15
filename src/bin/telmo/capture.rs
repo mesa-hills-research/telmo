@@ -206,8 +206,8 @@ mod tests {
         }
     }
 
-    /// Pushes `samples` from a thread that stops inside the callback, after it has read its
-    /// take, until `release` opens. Returns the thread, which is waiting by the time this returns.
+    /// Pushes `samples` on another thread. The callback reads the current take and waits for
+    /// `release`. Returns the thread once it is waiting.
     fn callback_in_flight(
         capture: &Arc<Capture>,
         samples: Vec<f32>,
@@ -339,7 +339,7 @@ mod tests {
         capture.start().unwrap();
         capture.push(vec![0.1; RING].into_iter());
         let release = Arc::new(Barrier::new(2));
-        // The callback saw a full ring, which the session then drained.
+        // The session drained the ring after the callback found it full.
         let callback = callback_in_flight(&capture, vec![0.75], &release);
         assert_eq!(capture.stop().map(|take| take.len()), Ok(RING));
         capture.start().unwrap();

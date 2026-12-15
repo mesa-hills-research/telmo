@@ -1,7 +1,7 @@
 //! A real FFT for power-of-two lengths, in f64.
 //!
 //! A real signal of length n is packed into n/2 complex values, transformed with an iterative
-//! radix-2 FFT and split into the n/2 + 1 bins of the real transform.
+//! radix-2 FFT, and split into the n/2 + 1 bins of the real transform.
 
 use std::f64::consts::PI;
 
@@ -44,7 +44,7 @@ impl Complex {
 #[derive(Debug, Clone)]
 pub struct RealFft {
     n: usize,
-    /// e^(-2πij/(n/2)) for j < n/4, the twiddles of the half-length complex FFT.
+    /// Twiddle factors for the half-length complex FFT, e^(-2πij/(n/2)) for j < n/4.
     half_twiddles: Vec<Complex>,
     /// e^(-2πik/n) for k <= n/2, for the split into real bins.
     split_twiddles: Vec<Complex>,
@@ -53,7 +53,8 @@ pub struct RealFft {
 }
 
 impl RealFft {
-    /// A plan for real inputs of length `n`, a power of two of at least 4.
+    /// Builds a plan for real inputs of length `n`. The length must be a power of two and at
+    /// least 4.
     pub fn new(n: usize) -> RealFft {
         assert!(
             n >= 4 && n.is_power_of_two(),

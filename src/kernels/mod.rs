@@ -1,12 +1,11 @@
-//! Numeric kernels in f32, with a scalar version of each (also the reference in tests) and
-//! AVX2, AVX-512 or NEON versions where the CPU has them.
+//! Numeric kernels for f32. Each has a scalar implementation that serves as the reference in
+//! tests. Depending on the CPU, Telmo can use AVX2, AVX-512, or NEON.
 //!
-//! The matrix product splits work between threads by output columns only, so every output is
-//! summed in the same order whatever the thread count, and results are bit-identical across
-//! thread counts on one instruction set. Row-wise kernels split by rows, which doesn't change
-//! any result either.
+//! On a given instruction set, results are bit-identical across thread counts. Matrix
+//! products split work only by output column, so each sum follows the same order regardless
+//! of thread count. Row-wise kernels split work by row.
 
-// Kernel entry points take raw buffers, strides and sizes, which makes for long signatures.
+// Kernel signatures are long because callers pass raw buffers, strides, and sizes.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
@@ -27,7 +26,7 @@ pub(crate) mod scalar;
 
 /// Output columns per weight panel, the width of the matrix product's register tile.
 pub const PANEL: usize = 16;
-/// Rows of the matrix product's register tile on AVX2, on NEON and in the scalar kernels.
+/// Rows of the matrix product's register tile on AVX2, on NEON, and in the scalar kernels.
 /// AVX-512 uses 8 (see [`Kernels::tile_rows`]).
 pub const TILE_ROWS: usize = 6;
 /// Inputs per block of the matrix product (a 16 KB block of a weight panel).
@@ -49,7 +48,7 @@ impl Isa {
     pub const ALL: [Isa; 4] = [Isa::Scalar, Isa::Avx2, Isa::Avx512, Isa::Neon];
 
     /// The instruction set used unless a caller names one. That is the one the `TELMO_ISA`
-    /// environment variable names (`scalar`, `avx2`, `avx512` or `neon`) if this CPU runs it,
+    /// environment variable names (`scalar`, `avx2`, `avx512`, or `neon`) if this CPU runs it,
     /// otherwise the fastest one this CPU runs.
     pub fn detect() -> Isa {
         Isa::choose(std::env::var("TELMO_ISA").ok().as_deref())
@@ -105,7 +104,7 @@ impl Isa {
         }
     }
 
-    /// The instruction set of a short name, `scalar`, `avx2`, `avx512` or `neon`.
+    /// The instruction set of a short name, `scalar`, `avx2`, `avx512`, or `neon`.
     pub fn from_name(name: &str) -> Option<Isa> {
         Some(match name {
             "scalar" => Isa::Scalar,
@@ -170,9 +169,9 @@ impl Drop for AlignedBuf {
     }
 }
 
-/// A weight matrix of `n` outputs and `k` inputs in the panel layout of [`crate::quant`] (panels
-/// of 16 outputs with the inputs running inside each panel), in any [`Precision`]. The values
-/// live in shared bytes, which may be a mapped pack.
+/// A weight matrix with `n` outputs and `k` inputs in any [`Precision`]. The panel layout in
+/// [`crate::quant`] groups 16 outputs per panel with inputs varying within the panel. Shared
+/// storage can point into a mapped pack.
 #[derive(Clone)]
 pub struct PackedWeights {
     n: usize,
@@ -428,11 +427,12 @@ pub struct Kernels {
         scales: *const f32,
         out: *mut f32,
     ),
-    /// Like `tile`, reading narrow weights straight from their panel (`k_stride` 16) and
-    /// widening them in registers with the scales `widen` takes. Used when all rows fit in one
-    /// tile, where widening into a buffer first would cost more than the product. It must give
-    /// exactly the sums of `tile` over the widened values. Instruction sets without it widen
-    /// into a buffer for every size.
+    /// A variant of `tile` that reads narrow weights directly from a panel (`k_stride` of
+    /// 16). It widens them in registers with the same scales as `widen`. The sums must
+    /// exactly match those of `tile` on the widened weights.
+    ///
+    /// When the rows fit in one tile, widening into a buffer first would cost more than the
+    /// product. Only instruction sets without this variant always use a buffer.
     tile_narrow: Option<
         unsafe fn(
             precision: Precision,
@@ -552,10 +552,10 @@ impl Kernels {
         } else {
             None
         };
-        // Otherwise they are widened a block of KC inputs at a time into this buffer, which
-        // stays in L1 while every row passes over it. Widening is exact (or, for int8, the same
-        // rounded product on every instruction set), so the sums equal those of f32 weights
-        // holding the widened values.
+        // Otherwise widen blocks of KC inputs into a buffer that stays in L1 across rows.
+        // Widening is exact except for int8, and every instruction set rounds the int8
+        // product the same way. The sums therefore match those for f32 weights with the same
+        // widened values.
         let mut wide = if narrow && direct.is_none() {
             vec![0f32; KC * PANEL]
         } else {
@@ -1158,7 +1158,7 @@ mod tests {
 
     #[test]
     fn widening_gives_the_decoded_values_bit_for_bit() {
-        // Every f16 and bf16 bit pattern, with subnormals, infinities and NaNs.
+        // Every f16 and bf16 bit pattern, with subnormals, infinities, and NaNs.
         let halves: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
         // Every int8 value, then random ones.
         let bytes: Vec<u8> = (0..=255u8)

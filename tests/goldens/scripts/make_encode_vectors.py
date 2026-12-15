@@ -17,8 +17,8 @@ import tokenizers
 DATA = os.environ.get("DATA") or sys.exit("set DATA to the data folder")
 MODELS = ["parakeet-tdt-0.6b-v3", "granite-speech-5.0-470m-turboctc"]
 
-# Technical terms, names, common words, mixed case, digits, punctuation, accents, phrases and
-# characters the vocabularies lack (which fall back to bytes).
+# Technical terms, names, common words, mixed case, digits, punctuation, accents, phrases, and
+# characters missing from the vocabulary (encoded as bytes).
 TEXTS = """
 kubectl Kubectl nginx Nginx mcp MCP serde Serde tokio Tokio rustc clippy rustfmt cargo Cargo
 PyTorch pytorch TensorFlow numpy NumPy pandas matplotlib FastAPI fastapi Django django Flask
@@ -49,9 +49,9 @@ def main():
         # The crate doesn't apply the files' NFKC-like normalization, so texts it changes are left out.
         chosen = [t for t in texts + phrases if unicodedata.normalize("NFKC", t) == t]
         if model.startswith("parakeet"):
-            # Parakeet's file lists the digits as added tokens, and the library then starts a new
-            # word after each one ("k8s" becomes "k8 s"). The model was trained on SentencePiece's
-            # split, which goes on with the word, as the crate does, so texts with digits are left out.
+            # Parakeet lists digits as added tokens, so the library starts a new word after
+            # each digit ("k8s" becomes "k8 s"). Telmo follows the SentencePiece split used in
+            # training and continues the word. Omit texts with digits from this comparison.
             chosen = [t for t in chosen if not any(c.isdigit() for c in t)]
         vectors = [{"text": t, "ids": tok.encode(t, add_special_tokens=False).ids} for t in chosen]
         path = os.path.join(out_dir, model, "encode-vectors.json")

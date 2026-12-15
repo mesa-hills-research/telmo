@@ -21,9 +21,9 @@ use telmo::safetensors::SafeTensors;
 use telmo::tokenizer::Tokenizer;
 use telmo::{Boost, Options, Parakeet, Precision, SpecialWords};
 
-/// Features may differ by this much (after normalization to unit variance). The reference
-/// computes its STFT in f32, and the rounding shows most in the lowest mel filters, which sum
-/// only one or two FFT bins, so the largest differences sit there while the mean stays near 1e-6.
+/// Maximum feature error after normalization to unit variance. The reference computes the
+/// STFT in f32. Rounding matters most in the lowest mel filters because they sum only one or
+/// two FFT bins. The largest errors occur there while the mean stays near 1e-6.
 const FEATURES_MAX_ABS: f32 = 5e-4;
 const FEATURES_MEAN_ABS: f64 = 2e-6;
 /// Relative L2 error allowed for the subsampling output and each layer, growing with depth.
@@ -290,8 +290,8 @@ fn the_tokenizer_encodes_like_the_reference() {
     }
 }
 
-/// The model was trained on its SentencePiece model's split, which goes on with a word after a
-/// digit where Hugging Face's converted file starts a new one.
+/// The model trained on SentencePiece splits. SentencePiece continues a word after a digit,
+/// but the converted Hugging Face tokenizer starts a new word.
 #[test]
 #[ignore = "needs the model files, see the top of this file"]
 fn the_tokenizer_encodes_like_sentencepiece() {
@@ -491,8 +491,9 @@ fn narrow_weights_stay_close_to_the_reference() {
         let model = Parakeet::load(&path, &options).expect("the model loads");
         assert_eq!(model.precision(), Some(precision));
         let (worst, same, total) = check_narrow(&label, &model);
-        // 16-bit weights keep every layer within 0.999 of the reference. 8-bit weights lose
-        // more in the last layer, whose output has a few channels far larger than the rest.
+        // With 16-bit weights, every layer has a cosine similarity of at least 0.999 to the
+        // reference. With 8-bit weights the last layer loses more accuracy because a few
+        // output channels are much larger than the rest.
         let floor = if precision.value_bytes() == 2 {
             0.999
         } else {

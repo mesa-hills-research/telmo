@@ -7,8 +7,8 @@ use super::{Compiled, Form};
 use crate::parakeet::Token;
 use crate::tokenizer::Tokenizer;
 
-/// The scores word spotting reads for each frame, which are its best logit, the blank's logit
-/// and the logits of [`Compiled::tokens`], in that order.
+/// Appends the scores for one frame in order. The best logit comes first, followed by the
+/// blank logit and the logits of [`Compiled::tokens`].
 pub(crate) fn score_row(logits: &[f32], blank: usize, tokens: &[u32], out: &mut Vec<f32>) {
     out.push(logits.iter().fold(f32::NEG_INFINITY, |m, &x| m.max(x)));
     out.push(logits[blank]);
@@ -45,8 +45,8 @@ fn dominates(a: &Spot, b: &Spot) -> bool {
     a.gain >= b.gain && b.first <= a.first && a.last <= b.last
 }
 
-/// Adds `spot` to `spots`, whose part from `from` on holds the spots of its form in the order
-/// their last frames came, unless one of them dominates it, and drops those it dominates.
+/// Adds `spot` unless an existing match dominates it and removes matches it dominates.
+/// `spots[from..]` holds matches for this form in order of their last frame.
 fn keep(spots: &mut Vec<Spot>, from: usize, spot: Spot) {
     // Earlier spots of the form end no later, so only those still under way at its first frame
     // can be inside it or hold it.
@@ -82,12 +82,14 @@ fn choose(mut spots: Vec<Spot>) -> Vec<Spot> {
     chosen
 }
 
-/// Replaces greedy CTC tokens with special words where an alignment of a word, plus its bonus,
-/// beats the greedy path over the same frames by the margin. `greedy` holds the greedy tokens of
-/// frames `first..` (each a run of frames), `scores` the rows of [`score_row`] for every frame
-/// from 0. A spotted word covers whole greedy words, at least one, and the frames between them.
-/// Its last token lasts to the end of those frames. Returns the tokens and, for each spotted
-/// word, the range of them it holds, which must stay together.
+/// Replaces greedy CTC tokens when a special word's alignment score plus its bonus beats the
+/// greedy score over the same frames by the required margin. `greedy` holds tokens from frame
+/// `first` onward. Each token spans a run of frames. `scores` contains [`score_row`] output
+/// for every frame starting at 0.
+///
+/// A match covers one or more whole greedy words and all intervening frames. The last token
+/// extends to the end of that span. Returns the tokens and the token range for each spotted
+/// word. Tokens in each range must stay together.
 pub(crate) fn spot(
     words: &Compiled,
     tokenizer: &Tokenizer,
@@ -354,8 +356,8 @@ mod tests {
     fn a_cheap_path_over_blanks_doesnt_hide_a_spot_over_a_word() {
         let tok = tokenizer();
         let (c, _) = Compiled::new(&special(&["kubectl"]), &tok);
-        // Greedy "▁the ▁cube" then silence. The word fits the silence better, which may not
-        // replace anything, than "▁cube" and the silence after it, which may.
+        // Greedy decoding gives "▁the ▁cube" and then silence. The word fits the silence
+        // better than it fits "▁cube" plus the silence. Only the latter can replace a word.
         let best = [6, 0, 4, 4, 0, 0, 0, 0];
         let greedy = ctc(&best);
         // Its last token fits only frame 6, where the path over the silence alone is cheaper.

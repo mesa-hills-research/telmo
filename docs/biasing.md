@@ -1,8 +1,9 @@
 # Special words
 
-Speech models misspell names and technical terms they rarely heard in training, such as
-"Fauchelevent" or "kubectl". Given a list of such special words, the decoder favours them where
-the audio allows. On the test sets below, the accuracy on ordinary speech changed little.
+Speech models often misspell names and technical terms that were rare in training. Examples
+include "Fauchelevent" and "kubectl". Add these words to a list to make the decoder favour
+them when the audio supports a match. In the tests below, the list had little effect on
+accuracy for ordinary speech.
 
 ```rust
 use telmo::{Model, Options, SpecialWords};
@@ -11,7 +12,7 @@ let model = Model::load("granite-int8.pack".as_ref(), &Options::default())?;
 let mut words = SpecialWords::new();
 words.add("Fauchelevent")?;
 words.add("kubectl")?;
-// A word seen in code keeps its place even with only two letters.
+// add_code_word accepts even one- and two-letter words.
 words.add_code_word("rg")?;
 for (word, why) in model.unusable_special_words(&words) {
     eprintln!("{word} is left out. {why}");
@@ -19,21 +20,22 @@ for (word, why) in model.unusable_special_words(&words) {
 let text = model.transcribe_biased(&samples, &words)?.text;
 ```
 
-Give each word in its usual spelling, composed (NFC), as the user writes it. A list given
-"mcp" favours "mcp", and one given "MCP" favours "MCP". Several words separated by spaces
-("Visual Studio Code") are favoured together. A stream takes a list with
-`Stream::set_special_words` or `Streamer::set_special_words`, and the list applies from the next
-utterance on, so it can change between utterances. With an empty list both models decode
-exactly as `transcribe` does.
+Use the spelling and capitalization you want in the transcript, in Unicode NFC. Adding "mcp"
+favours "mcp" and adding "MCP" favours "MCP". Enter a phrase like "Visual Studio Code" as one
+entry to favour all its words together.
 
-Special words must be written with spaces between words. Japanese, Chinese, Thai and other
-scripts written without spaces aren't supported yet, and the list refuses their characters.
+Separate words with spaces. Telmo doesn't yet support Japanese, Chinese, Thai, or other scripts
+written without spaces. The list rejects characters from those scripts.
+
+For streaming, pass the list to `Stream::set_special_words` or `Streamer::set_special_words`.
+The list takes effect with the next utterance, so you can change it between utterances. With
+an empty list, both models decode exactly as they do with `transcribe`.
 
 ## Spoken forms
 
-People say some words differently from how they're written, such as "engine x" for Nginx or
-"cube control" for kubectl. A spoken form makes Telmo write the word wherever the transcript has
-the form.
+Some technical terms sound different from their spelling. For example, people say "engine x"
+for Nginx and "cube control" for kubectl. Add a spoken form to replace every occurrence of
+that phrase in the transcript with the spelling you want.
 
 ```rust
 words.add_code_word("kubectl")?;
@@ -43,132 +45,159 @@ words.add_spoken("Nginx", "engine x")?;
 words.add_spoken("MySQL", "MySQL")?;
 ```
 
-After decoding, each whole-word match of a form becomes its word, spelled exactly as given, also
-at the start of a sentence. A form matches whatever the case of its ASCII letters ("engine x",
-"Engine X" and "ENGINE X"), and a new word, punctuation or the end of the audio must follow it,
-so "cube controls" stays as it is. Where matches overlap, the one that starts first wins, then
-the longest. The word's tokens take the frames the form's tokens took, so the transcript's text
-is still the decoding of its tokens. Decoding also favours each form as it favours special
-words, as given, with its first letter capitalized and in title case, which pulls near misses
-such as "gpt6-luna" to the form.
+During decoding Telmo favours spoken forms just like special words. It tries each form as
+written, with the first letter capitalized, and in title case. This helps the decoder recognize
+near misses like "gpt6-luna".
 
-A word can be its own spoken form, so it comes out as spelled where the model writes it in other
-capitals. Give a word as its own form only when its lowercase spelling isn't an everyday word,
-or "rust" would become "Rust" everywhere.
+After decoding Telmo replaces each whole-word match with the exact spelling you supplied,
+even at the start of a sentence. The replacement tokens use the frames of the original tokens,
+so decoding the transcript's tokens still gives the transcript text.
 
-A form follows the rules of `add`, so it needs three letters or digits, and its word follows
-those of `add_code_word`. A form stands for one word, so a form the list has already, in any
-capitals, is refused as a `Duplicate`. Forms count toward `MAX_WORDS` with the words.
-`add_spoken` doesn't favour the word itself, which `add` does, so a short word such as `rg` can
-have "rip grep" without being favoured as two letters.
+- Matching ignores ASCII case. "engine x", "Engine X", and "ENGINE X" all match.
+- A new word, punctuation, or the end of the audio must follow the form. For example, "cube
+  controls" stays unchanged.
+- If matches overlap, the earliest match wins. If they start together, the longest wins.
 
-In a stream, the word written for a form settles whole, and so does a word of several words heard
-as written, such as "Claude Code". A word doesn't settle while a form or a special word of several
-words starting at or before it still matches up to the words that may still change, so it waits
-until the match completes, stops in words that won't change, or the utterance ends. A form or word
-holds back at most its own words.
+A word can be its own spoken form to correct capitalization. Use this only if the lowercase
+spelling isn't an everyday word. Otherwise you could turn every "rust" into "Rust". The same
+risk applies to everyday phrases. Registering "read me" for README would turn "read me a
+story" into "README a story". In the test below, "standard in" for stdin turned "standard in
+the art" into "stdin the art".
 
-Every occurrence of a form is rewritten, so a form that is also an everyday phrase changes that
-phrase too. With "read me" for README, "read me a story" would become "README a story", and
-"standard in" for stdin turned "standard in the art" into "stdin the art" in the test below.
+The spoken form follows the rules of `add` and needs at least three letters or digits. The
+written word follows the rules of `add_code_word`. Each form can map to only one word. Adding
+an existing form returns `Duplicate` even if the capitalization differs. Forms and words both
+count toward `MAX_WORDS`.
+
+Unlike `add`, `add_spoken` doesn't favour the written word itself. For example, you can register
+"rip grep" for `rg` without favouring the two letters.
+
+In a stream, the replacement for a spoken form settles as a unit. The same applies to a
+multiword entry like "Claude Code" when the model transcribes it as written. A possible
+match holds back its words while later words might still change. The wait ends when the match
+completes, a stable word rules it out, or the utterance ends. Each entry can hold back at most
+its own words.
 
 ## Limits
 
-`SpecialWords::add`, `add_code_word` and `add_spoken` return a `Rejection` for a word or form the
-list refuses, and `Model::unusable_special_words` lists the words and forms a model's vocabulary
-can't spell. A spoken form's word may have any printable ASCII character, since Telmo writes
-those a vocabulary lacks with written-only pieces, as [paths.md](paths.md) says. A word to
-favour can't, since the model can't emit them.
+`SpecialWords::add`, `add_code_word`, and `add_spoken` return a `Rejection` for invalid entries.
+`Model::unusable_special_words` lists words and forms the model's vocabulary can't spell.
+
+The written replacement for a spoken form can contain any printable ASCII character. Telmo
+uses [written-only pieces](paths.md) for missing characters. A word you want the decoder to
+favour can't use these pieces because the model can't emit them.
 
 | Limit | Value |
 |---|---|
 | Words and spoken forms in a list | 1,000 (`SpecialWords::MAX_WORDS`) |
 | Characters in a word, spaces included | 64 (`MAX_CHARS`) |
 | Words separated by spaces in one entry | 5 (`MAX_PARTS`) |
-| Tokens of a spelling in the model's vocabulary | 32 (`MAX_TOKENS`), longer spellings are left out |
+| Tokens per spelling in the model's vocabulary | 32 (`MAX_TOKENS`). Telmo skips longer spellings. |
 | Letters or digits, unless a word is added with `add_code_word` | at least 3 |
-| Characters | no control characters, combining marks or scripts written without spaces |
+| Characters | no control characters, combining marks, or scripts written without spaces |
 
-The tokenizer files' Unicode normalization isn't applied to the words. Decomposed accents
-("e" followed by a combining acute) are refused, and compatibility characters such as
-full-width letters aren't folded.
+Telmo doesn't apply the tokenizer files' Unicode normalization to special words. It rejects
+decomposed accents ("e" followed by a combining acute) and leaves compatibility characters
+like full-width letters unchanged.
 
 ## How it works
 
-Each word is split into the model's tokens as written and capitalized ("kubectl" and
-"Kubectl"), with the word-start marker on its first token. Spoken forms are favoured the same
-way in three capitalizations, and the rewrite runs after decoding.
+Telmo tokenizes each word twice, once as written and once with the first letter capitalized
+("kubectl" and "Kubectl"). The first token carries the word-start marker. Spoken forms get
+the three capitalization variants described above and are replaced after decoding.
 
-Granite decodes greedily, then spots each special word in the CTC output. A dynamic program
-over the frames finds the word's best alignment with a free start and end, keeping apart the
-paths that have covered a greedy word and those that haven't, and compares it with the greedy
-path over the same frames. Where the alignment plus a bonus for each of its tokens beats the
-greedy path by a margin, the word replaces the greedy words there, which it must cover whole, at
-least one of them. Where spotted words overlap, the best one wins. In a stream, a spotted word
-settles whole or not at all.
+### Granite
 
-Parakeet decodes with a beam search over a prefix tree of the words' tokens with failure links
-(Aho-Corasick). A search state is the text with the frame the next step reads, the tokens
-already emitted on that frame and where the text stands in the tree. Equal states merge and the
-best 4 survive each step. Each hypothesis expands to the blank and to the 4 tokens whose
-probability plus change in bonus is best, each with every duration. The hypotheses at the
-earliest frame expand together, so the joint network and the prediction network read their
-weights once for all of them.
+Granite decodes greedily and then looks for special words in the CTC output. For each word,
+dynamic programming finds the best alignment across frames without fixing the start or end.
+The search tracks paths that cover a word from greedy decoding separately from paths that
+don't.
 
-A token of a special word under way earns a provisional bonus. A word becomes final when a new
-word, punctuation or the end of the audio follows it, and then each of its tokens keeps the
-bonus, once even where completed words overlap ("New" and "New York"). A word that ends inside a
-longer one that doesn't complete keeps its own bonus ("York" in a list with "New York city"),
-and the rest of the provisional bonus goes. A hypothesis that reaches the end of the audio takes
-its final score at once. The final hypothesis is the one with the best score per token, as in
-NVIDIA's NeMo, because a path that skips speech with long blanks can otherwise score as well as
-the right text.
+Granite compares the alignment with the greedy path over the same frames. To replace the
+greedy words, the alignment must cover at least one whole word and leave no partial words.
+Its score plus a bonus per token must beat the greedy score by the required margin. The best
+match wins when spotted words overlap. In a stream a spotted word settles all at once.
 
-Some rules keep ordinary words safe.
+### Parakeet
 
-- Words of one or two letters or digits are refused unless added with `add_code_word`.
-- A word that is a single token of the vocabulary is one the model knows, so it earns half the
-  bonus. For Granite that means it is never spotted at the default margin.
-- A spotted word must beat what Granite already heard by the margin, and a short word, which
-  carries little sound, by more. A word with fewer than five letters or digits adds the
-  short-word margin once for each letter it lacks, so at the defaults a word of four letters
-  needs 2 + 3 = 5 and one of three letters 2 + 3 × 2 = 8.
+Parakeet uses beam search over a prefix tree of word tokens with Aho-Corasick failure links.
+A search state records the text, the next frame to read, the tokens already emitted on that
+frame, and the position in the tree. The search merges identical states and keeps the best 4
+at each step by default.
 
-`Boost::new` sets the strength, `Boost::with_short_word_margin` the short-word margin, and
-`SpecialWords::set_boost` gives them to a list.
+Each hypothesis expands to the blank and the 4 highest-scoring tokens at every duration.
+Parakeet ranks each token by its best duration. The score includes the token logit, the
+change in bonus, and the duration score. If that duration reaches the end of the audio, the
+score also accounts for losing the bonus for an unfinished word.
+
+Hypotheses at the earliest frame expand together. The joint and prediction networks each read
+their weights once for the whole group.
+
+Each token of a potential special word earns a provisional bonus. A new word, punctuation, or
+the end of the audio confirms a match. Tokens in complete matches keep their bonuses. Each
+token counts only once even when matches overlap ("New" and "New York").
+
+A complete match inside an unfinished one keeps its bonus. For example, if the list contains
+"York" and "New York city" but the speaker stops at "New York", only "York" keeps its bonus.
+The rest of the provisional bonus is lost.
+
+As soon as a hypothesis reaches the end of the audio, Parakeet computes its final score.
+Like NVIDIA's NeMo, Parakeet chooses the hypothesis with the best final score per token.
+Otherwise a path that skips speech with long blanks can score as well as the right text.
+
+### Protecting ordinary words
+
+- Use `add_code_word` for words with only one or two letters or digits. The list rejects them
+  otherwise.
+- A word that takes only one vocabulary token is already familiar to the model. It earns half
+  the bonus, so Granite never spots it at the default margin.
+- Short words provide less acoustic evidence. Granite requires a larger margin over greedy
+  decoding for words with fewer than five letters or digits. Each missing letter or digit adds
+  the short-word margin. At the defaults, a four-letter word needs 2 + 3 = 5 and a three-letter
+  word needs 2 + 3 × 2 = 8.
+
+Use `Boost::new` to set the strength and `Boost::with_short_word_margin` to set the extra margin
+for short words. Apply the settings with `SpecialWords::set_boost`.
 
 | Setting | Default | Range | Meaning |
 |---|---:|---|---|
 | `bonus` | 1.5 | 0 to 10 | Parakeet's bonus for each token of a special word, in log probability |
 | `beam` | 4 | 1 to 16 | Hypotheses Parakeet's beam search keeps |
 | `spotting_bonus` | 4 | 0 to 10 | Granite's bonus for each token of a spotted word |
-| `spotting_margin` | 2 | 0 to 50 | How much a spotted word with its bonus must beat the greedy words |
-| `short_word_margin` | 3 | 0 to 50 | What a spotted word adds to that for each letter or digit it has below five |
+| `spotting_margin` | 2 | 0 to 50 | Required lead over the greedy score after adding the bonus |
+| `short_word_margin` | 3 | 0 to 50 | Extra margin per letter or digit short of five |
 
 ## Accuracy
 
-The numbers are word error rates (WER) with the Open ASR leaderboard's English normalizer, for
-Granite with int8 weights and Parakeet with q8_0, each against greedy decoding of the same audio.
-Changes come with the 95% interval of a paired bootstrap over the utterances.
+The tables compare word error rates (WER) with and without a list on the same audio. The
+baseline uses greedy decoding. Granite used int8 weights and Parakeet used q8_0. Scoring used
+the Open ASR leaderboard's English normalizer. The 95% intervals for changes in WER come from
+a paired bootstrap over utterances.
 
-Rare words are words that a 170,000-word English list (SCOWL size 70, with British spellings)
-doesn't know, mostly names such as Fauchelevent, Nyiragongo or Tendulkar. Each test transcribes
-the utterances that have them in four groups (by chapter, or by sentence for FLEURS), each with a
-list of 300 words, the group's own rare words and rare words of other sets that don't occur in
-it. Ordinary speech is transcribed with a list of 300 identifiers from a Rust code base that the
-word list doesn't know, such as kubectl, serde, tokio, impl, cfg, mutex, uuid and ratatui.
+The tests define a rare word as one missing from a 170,000-word English list (SCOWL size 70
+with British spellings). Most are names like Fauchelevent, Nyiragongo, or Tendulkar.
 
-The settings were tuned on LibriSpeech test-clean and test-other, then checked on sets they
-weren't tuned on, against limits written down before each run. The WER of ordinary speech may
-rise by at most 0.05 points, with the upper end of its interval at most 0.10. Recall of rare
-words must rise by at least 10 points, and the WER of their utterances must not rise. At most 2
-listed words in 1,000 ordinary utterances may take the place of other words.
+- Each test divides utterances containing rare words into four groups by chapter or, for
+  FLEURS, by sentence. Each group gets a list of 300 words. It includes all the group's rare
+  words plus rare words from other sets that don't occur in the group.
+- The ordinary speech test uses 300 identifiers from a Rust code base that aren't in the
+  English list. Examples include kubectl, serde, tokio, impl, cfg, mutex, uuid, and ratatui.
+
+After tuning on LibriSpeech test-clean and test-other, the tests used separate sets. The
+limits were set before each run:
+
+- Ordinary speech WER can rise by at most 0.05 percentage points. The upper end of the
+  interval must be at most 0.10 points.
+- Rare word recall must rise by at least 10 percentage points. WER on utterances containing
+  rare words must not rise.
+- At most 2 listed words per 1,000 ordinary utterances can replace other words.
 
 ### FLEURS English
 
-FLEURS is an evaluation set for both models, so they shouldn't have been trained on it. All 1,041
-utterances of its English dev and test splits served as ordinary speech, and the 181 with rare
-words (293 occurrences of 133 words) as the rare-word test. Both models met every limit.
+FLEURS is an evaluation set for both models, so neither should have been trained on it. The
+ordinary speech test used all 1,041 utterances in the English dev and test splits. The rare word test
+used the 181 utterances containing rare words (293 occurrences of 133 words). Both models met
+every limit.
 
 | | Granite | Granite with the list | Parakeet | Parakeet with the list |
 |---|---:|---:|---:|---:|
@@ -182,13 +211,18 @@ Parakeet.
 
 ### LibriSpeech dev
 
-The first check, on dev-clean (2,703 utterances) and dev-other (2,864), with 874 rare-word
-utterances, came before Granite's short-word margin. Parakeet met every limit, its interval on
-dev-other just inside. Granite met the WER and recall limits but put 22 listed words in place of
-others in the 5,567 utterances, 4 in 1,000, nearly all identifiers of three or four letters
-("mamma" became "mma", "lean" became "lan", "say" became "sha"). The short-word margin came out of
-that. With it, Granite put 1 listed word in place of another on dev, which no longer counts as a
-check, since dev had been seen by then.
+The first check used dev-clean (2,703 utterances) and dev-other (2,864). Together they
+contained 874 utterances with rare words. Parakeet met every limit. Its interval for
+dev-other was just within the limit.
+
+Granite had no extra margin for short words at the time. It met the WER and recall limits but
+substituted 22 listed words in 5,567 utterances (4 per 1,000). Nearly all were three- or
+four-letter identifiers. For example, "mamma" became "mma", "lean" became "lan", and "say"
+became "sha".
+
+These errors prompted the extra margin for short words. With that margin, Granite made only
+1 such substitution on dev. The second result isn't an independent check because dev had
+already informed the choice of settings.
 
 | | Granite | Granite with the list | Parakeet | Parakeet with the list |
 |---|---:|---:|---:|---:|
@@ -200,9 +234,10 @@ check, since dev had been seen by then.
 
 ### LibriSpeech train-clean
 
-The second check took 114 chapters of train-clean-100 at random, with 1,399 rare-word utterances
-and the first 2,000 utterances as ordinary speech. Both models met every limit, but they have
-most likely been trained on these recordings, which makes the test lenient.
+The second check used 114 randomly selected chapters of train-clean-100. It included 1,399
+utterances with rare words and used the first 2,000 utterances as ordinary speech. Both models
+met every limit. The test is lenient because both models were most likely trained on these
+recordings.
 
 | | Granite | Granite with the list | Parakeet | Parakeet with the list |
 |---|---:|---:|---:|---:|
@@ -213,8 +248,8 @@ most likely been trained on these recordings, which makes the test lenient.
 
 ### Choosing the settings
 
-The settings come from LibriSpeech test-clean and test-other. Parakeet's bonus was chosen on half
-of the rare-word groups and 1,000 ordinary utterances.
+Tuning used LibriSpeech test-clean and test-other. Parakeet's default bonus was chosen by
+comparing results on half the rare word groups and 1,000 ordinary utterances.
 
 | Parakeet bonus | Rare words right | Ordinary WER change, clean and other | Listed words inserted |
 |---|---:|---|---:|
@@ -223,9 +258,11 @@ of the rare-word groups and 1,000 ordinary utterances.
 | 1.5 (default) | 71.2% | +0.00, −0.03 | 1 |
 | 2 | 75.0% | +0.03, +0.03 | 3 |
 
-A bonus of 2 went beyond the interval on part of test-other in an earlier version of the search,
-so the default is 1.5. Granite's short-word margin was chosen on both halves of the rare-word
-groups and all 5,559 ordinary test utterances, with a spotting bonus of 4 and a margin of 2.
+In an earlier version of the search, a bonus of 2 exceeded the interval limit on part of
+test-other. The default is therefore 1.5.
+
+Granite's default short-word margin was chosen using both halves of the rare word groups and
+all 5,559 ordinary test utterances. The spotting bonus was 4 and the margin was 2.
 
 | Granite short-word margin | Rare words right | Of them, 4-letter words | Listed words inserted in 5,559 utterances |
 |---|---:|---:|---:|
@@ -235,14 +272,14 @@ groups and all 5,559 ordinary test utterances, with a spotting bonus of 4 and a 
 | 3 (default) | 85.6% | 73.0% | 0 |
 | 4 | 85.1% | 67.4% | 0 |
 
-Words of five letters or more aren't affected by it. For Granite, CTC prefix beam search over the
-same token tree was tried as well, and raised the WER of ordinary speech where word spotting left
-it unchanged, so word spotting is what Granite uses.
+The extra margin has no effect on words of five letters or more. For Granite, CTC prefix
+beam search over the same token tree increased WER on ordinary speech. Word spotting left
+WER unchanged, so Granite uses word spotting.
 
 ### Other languages
 
-On the first 100 FLEURS test utterances of the other languages, the identifier list put no listed
-word in place of another.
+The test used the first 100 FLEURS test utterances in each of the other languages. Neither
+model substituted a listed identifier for another word.
 
 | Language | Granite | Granite with the list | Parakeet | Parakeet with the list |
 |---|---:|---:|---:|---:|
@@ -253,36 +290,38 @@ word in place of another.
 | Portuguese | 11.12% | 11.12% | 7.77% | 7.73% |
 | Japanese, character error rate | 5.65% | 5.65% | | |
 
-Parakeet's changes lie inside their intervals, which are wide on 100 utterances (German +0.17,
-−0.04 to +0.44).
+Parakeet's changes fall within the intervals. With only 100 utterances the intervals are wide.
+In German, for example, WER rose by 0.17 points with an interval of −0.04 to +0.44.
 
 ### Spoken technical terms
 
-People say "nginx" as "engine x" and "kubectl" as "cube control". To see how far biasing gets
-there, espeak-ng read 21 sentences with eight technical terms in three voices, once with each
-term as written (which espeak reads as it guesses from the spelling) and once with the term in
-the words people say. The synthetic speech is robotic, and the models get about 14% of its words
-wrong, so these numbers are only a rough guide.
+People say "nginx" as "engine x" and "kubectl" as "cube control". To test biasing on such
+terms, espeak-ng read 21 sentences containing eight technical terms in three voices. Each
+voice read each sentence twice. First espeak guessed the pronunciation from the spelling.
+Then it read the words people say. The speech sounds robotic and both models get about 14%
+of the words wrong, so these results are only a rough guide.
 
 | Terms transcribed as written | Granite | Granite with the list | Parakeet | Parakeet with the list |
 |---|---:|---:|---:|---:|
 | espeak reading the spelling | 44% | 70% | 49% | 54% |
 | espeak saying the spoken form | 44% | 60% | 38% | 51% |
 
-Words close to their spelling come out right ("Graphfana" becomes Grafana, "Kbectel" Kubectl).
-Words heard as other words mostly stay as they are. "serde" read aloud stayed "third" or
-"survey", "tokio" mostly stayed "Tokyo", and "cube control" sometimes became cubecl, another
-identifier on the list.
+Biasing corrected near misses like "Graphfana" for Grafana and "Kbectel" for Kubectl. When
+the model heard a different word, biasing rarely changed it. For example, "serde" remained
+"third" or "survey" and "tokio" usually remained "Tokyo". Sometimes "cube control" became
+cubecl. That identifier was also on the list.
 
 ### Spoken forms
 
-85 technical terms, such as kubectl, Nginx, PostgreSQL, systemctl and GPT-6 Luna, were read in 4
-dictation-like sentences each with the term in the words people say ("Run cube control get pods
-and tell me which ones are failing"), by six neural voices of American and British English
-(Kokoro-82M and Piper). Every list held the 300 identifiers and the terms, and the terms' spoken
-forms were added. The forms were revised on half the terms, and the table gives the other half,
-the 40 terms with a usable form in 960 utterances. A term counts when it comes out exactly as
-spelled, capitals included.
+Six neural voices from Kokoro-82M and Piper read four dictation sentences for each of 85
+technical terms in American and British English. The terms included kubectl, Nginx,
+PostgreSQL, systemctl, and GPT-6 Luna. The sentences used spoken forms like "Run cube control
+get pods and tell me which ones are failing".
+
+Each list contained the 300 identifiers and the terms. The comparison added the spoken forms
+of the terms. Half the terms were used to revise the forms. The table covers the 40 terms
+with usable forms in the other half (960 utterances). A term counts as correct only if its
+spelling and capitalization match exactly.
 
 | | Granite | Granite with spoken forms | Parakeet | Parakeet with spoken forms |
 |---|---:|---:|---:|---:|
@@ -290,20 +329,25 @@ spelled, capitals included.
 | WER of those utterances | 8.09% | 2.95% | 8.31% | 2.94% |
 | Terms written as spelled, espeak's voices | 36.9% | 80.8% | 55.2% | 80.2% |
 
-Rewriting alone, without favouring the forms while decoding, got 82.0% for Granite and 86.5% for
-Parakeet. On ordinary speech the forms changed little. On LibriSpeech dev and FLEURS English the
-WER changed by at most +0.01 points (the upper end of the interval at most +0.03), recall of rare
-words didn't change, and one utterance in 6,608 had a false rewrite, "Bee Shire" heard as "zee
-shell" and written as zsh. On LibriSpeech test, "standard in the art" became "stdin the art".
-Streamed in steps of half a second, the terms of two voices' 320 utterances came out as spelled
-87.5% of the time with Granite and 91.6% with Parakeet, against 88.1% and 91.6% offline. Holding
-back a form's start while its later words may still change made 3% of Granite's words and 2% of
-Parakeet's settle later, by half a second at the median and two seconds at most.
+Rewriting alone, without favouring the forms during decoding, gave 82.0% for Granite and
+86.5% for Parakeet.
+
+Spoken forms had little effect on ordinary speech. On LibriSpeech dev and FLEURS English,
+the change in WER was at most +0.01 points. The upper end of the interval was at most +0.03.
+Recall of rare words stayed the same. In the one false rewrite in 6,608 utterances, the model
+heard "Bee Shire" as "zee shell" and Telmo wrote zsh. On LibriSpeech test, "standard in the
+art" became "stdin the art".
+
+A streaming replay used 320 utterances from two voices in half-second steps. Granite spelled
+87.5% of the terms correctly compared with 88.1% offline. Parakeet scored 91.6% both ways.
+The stream held back the start of a form while later words could change. As a result, 3% of
+Granite's words and 2% of Parakeet's settled later. The median delay was half a second and
+the maximum was two seconds.
 
 ### Streaming
 
-50 rare-word utterances of LibriSpeech test-clean and test-other went through `UtteranceStream`
-in steps of half a second, with a pass after each step and a final pass at the end.
+`UtteranceStream` received 50 utterances with rare words from LibriSpeech test-clean and
+test-other in half-second steps. It ran a pass after each step and a final pass at the end.
 
 | | Granite | Granite with the list | Parakeet | Parakeet with the list |
 |---|---:|---:|---:|---:|
@@ -314,19 +358,23 @@ in steps of half a second, with a pass after each step and a final pass at the e
 
 ## Speed
 
-On 3 threads of the machine in [measurements.md](measurements.md#machine), with other work
-running, Granite's spotting with 300 words added about 75 ms per minute of audio to the 200 ms
-its CTC head and greedy decoding took. Parakeet's beam search took about 860 ms per minute of
-audio where greedy decoding took 280 ms. The encoders took 6.8 and 7.5 seconds per minute of
-audio, so the list added about 1% to Granite's time and 8% to Parakeet's. In the streaming test
-above, the passes took 2% longer with the list for Granite and 5% longer for Parakeet. With the
-spoken forms of the test above added to that list, decoding took 11% longer for Granite and 3%
-longer for Parakeet, about 0.4% of the time the encoders took.
+The runs used 3 threads on the [benchmark machine](measurements.md#machine) while other jobs
+were running. Times below are per minute of audio.
+
+- Granite's CTC head and greedy decoding took 200 ms. Spotting 300 words added about 75 ms.
+- Parakeet's beam search took about 860 ms compared with 280 ms for greedy decoding.
+
+The encoders took 6.8 s for Granite and 7.5 s for Parakeet. Overall the list added about 1% to
+Granite's time and 8% to Parakeet's. In the streaming test above, passes with the list took
+2% longer for Granite and 5% longer for Parakeet.
+
+Adding the spoken forms from the test above to the list increased decoding time by 11% for
+Granite and 3% for Parakeet. The increase was about 0.4% of the time spent encoding.
 
 ## Gaps
 
-- A word the model hears as an everyday word stays as heard. "serde" read aloud became "survey"
-  and "tokio" became "Tokyo", and a spoken form for either would rewrite every "survey" or
-  "Tokyo" too.
-- Scripts written without spaces, and a word boundary shared by spotting and streaming for them,
-  are left for a later release.
+- A term the model hears as an everyday word stays that way. "serde" became "survey" and
+  "tokio" became "Tokyo". Adding those spoken forms would also rewrite every occurrence of
+  "survey" or "Tokyo".
+- Support for scripts written without spaces is left for a later release. This includes a
+  shared word boundary for spotting and streaming in those scripts.

@@ -1,6 +1,6 @@
 # Disfluency tagger goldens
 
-`tokenizer-vectors.json` holds 202 made-up strings and the token ids that the tokenizer of Ettin encoder 68M (jhu-clsp/ettin-encoder-68m, revision ac19ae4bc51093b31c475665ac872a936d056cc2) gives them, from Hugging Face tokenizers 0.23.3. `tests/disfluency_goldens.rs` checks Telmo's tokenizer against them.
+`tests/disfluency_goldens.rs` checks that Telmo's tokenizer produces the same token IDs as the Ettin encoder 68M tokenizer. `tokenizer-vectors.json` contains 202 made-up strings and their expected IDs. The reference IDs come from Hugging Face tokenizers 0.23.3 with jhu-clsp/ettin-encoder-68m at revision ac19ae4bc51093b31c475665ac872a936d056cc2.
 
 ## Licence
 

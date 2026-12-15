@@ -1,5 +1,5 @@
-//! Deeper cleanup of English dictation. After the [fillers](crate::fillers) go, a small tagger
-//! and a set of rules delete false starts, repairs, repeats and filler words, once over a whole
+//! Cleans up English dictation. After [filler removal](crate::fillers), a small tagger and a
+//! set of rules remove false starts, repairs, repetitions, and filler words in one pass per
 //! utterance.
 //!
 //! ```text
@@ -7,25 +7,26 @@
 //! We need to fix the login page first.
 //! ```
 //!
-//! It only deletes, so it never changes or adds a word, and punctuation and capitals are tidied
-//! as for fillers. The tagger is an encoder (ModernBERT, as Ettin's 68M model) trained to tag
-//! each word, and may hold several members whose probabilities are averaged. Its pack holds the
-//! weights, the tokenizer and the thresholds it was tuned with.
+//! Cleanup only deletes words. It adjusts punctuation and capitalization as for fillers.
 //!
-//! Each word of the text, as the speech model wrote it, is deleted when
+//! The tagger uses a ModernBERT encoder like Ettin's 68M model to classify each word. If the
+//! tagger has several members, it averages their probabilities. The pack contains the
+//! weights, tokenizer, and thresholds used for tuning.
 //!
-//! - the filler rules delete it,
-//! - the rules of [`rules`](self) delete it (cut-off words, a preposition started again, a
-//!   phrase or function word said twice, "sorry" or "or rather" repairs, a sentence-opening
-//!   marker such as "so" or "well" before a clause, and a trailing "so" or "you know"), or
-//! - the tagger's probability of a deleting tag reaches its group's threshold. A word in a run of
-//!   repeated words can have a group of its own, and any other word goes by its most likely tag.
+//! For each word in the original transcript, any of three conditions can trigger deletion:
 //!
-//! Words of a special word or a spoken form's word always stay.
+//! - The filler rules remove the word.
+//! - The [`rules`](self) detect a cut-off word, a restarted preposition, a repeated phrase or
+//!   function word, or a repair with "sorry" or "or rather". They also remove opening markers
+//!   like "so" or "well" before a clause and trailing "so" or "you know".
+//! - The probability of a deletion tag reaches its group's threshold. Repeated words can have
+//!   a separate group. Other words use the most likely tag.
 //!
-//! [`SpecialWords::set_disfluencies`](crate::SpecialWords::set_disfluencies) turns it on for
-//! transcription and streams. A stream then holds each utterance's text as tentative text, with
-//! the fillers left out, until the utterance ends, and settles the cleaned text then.
+//! Special words and the written replacements for spoken forms are always preserved.
+//!
+//! Use [`SpecialWords::set_disfluencies`](crate::SpecialWords::set_disfluencies) for offline
+//! or streaming transcription. In a stream the text stays tentative without fillers until the
+//! end of the utterance. The cleaned text then settles.
 
 mod bpe;
 mod encoder;
@@ -84,8 +85,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE."#;
 
-/// The trained tagger's pack in q8_0, a release file of Telmo's repository, whose
-/// [`PACK_NOTICE`] says what it's made from.
+/// The trained tagger's q8_0 pack from a release of the Telmo repository. See [`PACK_NOTICE`]
+/// for its sources.
 pub const PACK_DOWNLOAD: RemoteFile = RemoteFile::new(
     "https://github.com/mesa-hills-research/telmo/releases/download/disfluency-tagger-1/disfluency-tagger-1-q8_0.pack",
     "disfluency-tagger-1-q8_0.pack",
@@ -240,14 +241,14 @@ pub struct Decision {
     pub tag: char,
 }
 
-/// A loaded disfluency tagger, with its rules, either the hand-written one, whose rules are built
-/// in, or one with a trained model from a pack.
+/// A loaded tagger with its rules. It can use just the built-in hand-written rules or a
+/// trained model from a pack.
 pub struct Tagger {
     model: Option<Model>,
     fillers: Fillers,
 }
 
-/// A trained tagger's weights, tokenizer and settings.
+/// A trained tagger's weights, tokenizer, and settings.
 struct Model {
     config: Config,
     settings: Settings,
@@ -267,15 +268,20 @@ impl std::fmt::Debug for Tagger {
     }
 }
 
-/// Rules that keep a word any stage of the cleanup, the fillers' included, would take where
-/// dictation needs it. They keep a spoken symbol and the words beside it ("dash dash force
-/// dash push"), a short unit after a number ("5 mm"), a filler talked about as a word ("delete
-/// ums") or a quoted word, the items of a list ("cleaner build, cleaner layout, cleaner tests"),
-/// a cut that would leave a broken repeat ("we just need to uh we need to"), a phrase said again
-/// in parallel or in contrast ("what they prefer what they not prefer"), and "so" and "well" in
-/// their own sense ("I think so", "as well"). Over a finished utterance they read up to ten words
-/// ahead, so they also keep a list whose third item comes later, and in a stream's text so far
-/// at most three.
+/// Rules that protect words needed for dictation. They can override deletions at any stage,
+/// including filler removal.
+///
+/// The guards preserve spoken symbols and adjacent words ("dash dash force dash push"), short
+/// units after numbers ("5 mm"), quoted words, and fillers mentioned by name ("delete ums").
+/// They also preserve meaningful uses of "so" and "well" ("I think so", "as well").
+///
+/// Guards keep list items ("cleaner build, cleaner layout, cleaner tests") and prevent
+/// deletions that would leave an incomplete repeat ("we just need to uh we need to"). They
+/// protect phrases repeated for parallelism or contrast ("what they prefer what they not
+/// prefer").
+///
+/// For a complete utterance the guards look up to ten words ahead to recognize lists with a
+/// later third item. For partial text in a stream they look ahead at most three words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Guards {
     reach: Reach,
@@ -297,7 +303,8 @@ impl Guards {
         }
     }
 
-    /// Which of the `deleted` words of `words`, a whole utterance, these guards keep.
+    /// Returns which deletions in `deleted` the guards veto for the complete utterance
+    /// `words`.
     ///
     /// # Panics
     ///
@@ -318,12 +325,16 @@ impl Guards {
     }
 }
 
-/// Capitals and punctuation, fixed after the cleanup. The pronoun "i" takes a capital, a period
-/// goes where a speaker only paused, after a word that leaves its sentence unfinished ("I'll take
-/// the. Red one.") or around a one-word sentence ("a patch. Release. That is"), the next word then
-/// going on in lower case where it should, and a comma goes from a word that can't end a clause.
-/// Each word stays one word, and only a letter's case and the marks at its end change. With it
-/// on, it decides every comma a removed hesitation leaves.
+/// Rules for capitalization and punctuation after cleanup. Each word remains a single word.
+/// Only letter case and punctuation at the end can change.
+///
+/// The rules capitalize the pronoun "i" and remove periods that mark pauses within sentences.
+/// Examples include a period after a word that leaves a sentence unfinished ("I'll take the.
+/// Red one.") and periods around a one-word sentence ("a patch. Release. That is"). The next
+/// word takes lowercase where appropriate.
+///
+/// When enabled, the rules handle all commas left by deleted hesitations and remove commas
+/// after words that cannot end a clause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Punctuation {
     wide: bool,
@@ -336,16 +347,17 @@ impl Punctuation {
         Fillers::for_language(code).map(|_| Punctuation { wide: false })
     }
 
-    /// The same rules joining more of the sentences a pause split, as dictation has them: a
-    /// one-word sentence's own period ("a patch. Release. That is" gives "a patch release that
-    /// is"), a fragment's, a period after an auxiliary with no subject before it ("My brother is.
-    /// Learning how") and one before a preposition after four words or more ("the library stays
-    /// open. Until nine."). In conversation a few real sentence ends go with them.
+    /// Joins more phrases split by pauses in dictation. Removes the final period of a
+    /// one-word sentence ("a patch. Release. That is" becomes "a patch release that is") or a
+    /// fragment. Also removes periods after auxiliaries without a preceding subject ("My
+    /// brother is. Learning how") and before prepositions after four or more words ("the
+    /// library stays open. Until nine."). In conversation this can remove a few genuine
+    /// sentence boundaries.
     pub fn joining_more(self) -> Punctuation {
         Punctuation { wide: true }
     }
 
-    /// `words` with their capitals and punctuation fixed, one word for each.
+    /// Corrects capitalization and punctuation and returns one word per input word.
     pub fn apply(&self, words: &[&str]) -> Vec<String> {
         punctuation::punctuate(words, self.wide, &[])
     }
@@ -388,10 +400,12 @@ impl Punctuation {
     }
 }
 
-/// Converts a tagger's checkpoint into pack entries in `precision`. `src` holds the weights
-/// under Hugging Face's names, each member's after `members.N.` when there are several, and
-/// `tagger_json` the settings. The matrices and the token embedding take `precision`, which
-/// for 8-bit gives each embedding row its own scale (int8) or one per 32 values (q8_0).
+/// Converts a tagger checkpoint into pack entries in `precision`. The weights in `src` use
+/// Hugging Face names. With multiple members each name has a `members.N.` prefix.
+/// `tagger_json` contains the settings.
+///
+/// Matrices and token embeddings use `precision`. For 8-bit embeddings, int8 uses one scale
+/// per row and q8_0 uses one per 32 values.
 pub fn convert(
     src: &mut dyn Source,
     config_json: &[u8],
@@ -424,7 +438,7 @@ pub fn convert(
     Ok(())
 }
 
-/// Converts a checkpoint directory (`model.safetensors`, `config.json`, `tokenizer.json` and
+/// Converts a checkpoint directory (`model.safetensors`, `config.json`, `tokenizer.json`, and
 /// `tagger.json`) into pack entries.
 pub fn convert_path(path: &Path, precision: Precision, sink: &mut dyn Sink) -> Result<()> {
     let read = |name: &str| {
@@ -455,10 +469,10 @@ fn check_tokenizer(tokenizer: &ByteLevelTokenizer, config: &Config) -> Result<()
 }
 
 impl Tagger {
-    /// The hand-written tagger, a network of hand-set units over each word's spelling, its word
-    /// class and the next three words, whose rules are built in. Beside the fillers, it deletes
-    /// cut-off words and fragments ("the des design"), repeats of a word or a two-word phrase,
-    /// also across a hesitation or fragment ("who w who"), and sentence-opening and trailing
+    /// Creates a tagger with a built-in network of hand-written rules. It uses each word's
+    /// spelling, word class, and the next three words. Besides fillers it removes cut-off
+    /// words and fragments ("the des design") and repeated words or two-word phrases, even
+    /// across a hesitation or fragment ("who w who"). It also removes opening and trailing
     /// markers ("So I think", "I don't have a pen so").
     pub fn hand_written() -> Tagger {
         Tagger {
@@ -467,7 +481,7 @@ impl Tagger {
         }
     }
 
-    /// Loads a tagger from a pack file or a checkpoint directory, which is converted in memory
+    /// Loads a tagger from a pack or a checkpoint directory. Converts a checkpoint in memory
     /// to `options.precision`.
     pub fn load(path: &Path, options: &Options) -> Result<Tagger> {
         if path.is_file() {
@@ -481,7 +495,7 @@ impl Tagger {
         Tagger::from_pack(&sink.finish()?, options)
     }
 
-    /// Builds the tagger from a pack's entries, which it keeps views of.
+    /// Builds a tagger from a pack and retains views of its entries.
     pub fn from_pack(pack: &Pack, options: &Options) -> Result<Tagger> {
         if pack.model() != PACK_MODEL {
             return Err(Error::Model(format!(
@@ -515,8 +529,7 @@ impl Tagger {
         })
     }
 
-    /// `text` with its fillers and disfluencies left out, its words separated by single
-    /// spaces.
+    /// Removes fillers and disfluencies from `text` and separates words with single spaces.
     pub fn remove(&self, text: &str) -> String {
         let words: Vec<&str> = text.split_whitespace().collect();
         Fillers::text(
@@ -525,14 +538,15 @@ impl Tagger {
         )
     }
 
-    /// What happens to each of `words`, a whole utterance as the speech model wrote it.
+    /// Returns a decision per word for a complete utterance as transcribed by the speech
+    /// model.
     pub fn decide(&self, words: &[&str]) -> Vec<Decision> {
         self.decide_protected(words, &Protected::default())
     }
 
-    /// The edits of `words`, a whole utterance, with the words of a `protected` spelling kept,
-    /// the deletions `guards` veto undone, and the comma before a removed hesitation left to a
-    /// later stage unless `pause_commas`.
+    /// Plans edits for a complete utterance. Preserves `protected` spellings and reverses
+    /// deletions vetoed by `guards`. Unless `pause_commas` is set, a later stage handles the
+    /// comma before a deleted hesitation.
     pub(crate) fn plan(
         &self,
         words: &[&str],
@@ -594,11 +608,13 @@ impl Tagger {
         Some(self.model.as_ref()?.token_ids(words))
     }
 
-    /// Member `member`'s logits for every token of `ids`, `[ids.len(), tags]`, or none for the
-    /// hand-written tagger, a member past [`members`](Tagger::members) or an id past the
-    /// vocabulary. `tap` sees the embeddings' output (`"embeddings"`), each layer's
-    /// (`"layer.0"`, ...), the final norm's (`"final_norm"`) and the head's before the
-    /// classifier (`"head"`), each `[tokens, hidden]`.
+    /// Returns logits of shape `[ids.len(), tags]` for `member`. Returns `None` for a
+    /// hand-written tagger, a member outside [`members`](Tagger::members), or an ID outside
+    /// the vocabulary.
+    ///
+    /// `tap` receives `[tokens, hidden]` outputs from the embeddings (`"embeddings"`), each
+    /// layer (`"layer.0"`, ...), the final norm (`"final_norm"`), and the head before
+    /// classification (`"head"`).
     pub fn logits(
         &self,
         member: usize,
@@ -650,9 +666,9 @@ impl Tagger {
 }
 
 impl Model {
-    /// Each word's probability of a deleting tag and its most likely deleting tag. A text too
-    /// long for one window is read in several, each starting `left_context` words before the
-    /// first word it decides.
+    /// Returns each word's deletion probability and most likely deletion tag. Long inputs
+    /// span several windows. Each starts `left_context` words before the first word it
+    /// classifies.
     fn scores(&self, words: &[&str]) -> Vec<(f32, usize)> {
         let mut out = Vec::with_capacity(words.len());
         while out.len() < words.len() {
@@ -713,8 +729,8 @@ impl Model {
         let mut ids = vec![self.config.cls];
         let mut positions = Vec::new();
         for (i, word) in words.iter().enumerate() {
-            // A word with more bytes than the room left holds in its longest pieces can't fit,
-            // so it isn't encoded, which takes time that grows with the square of its length.
+            // Even the longest pieces cannot fit this many bytes in the remaining space. Skip
+            // encoding because its cost grows quadratically with word length.
             let room = self.settings.max_tokens.saturating_sub(ids.len() + 1);
             if word.len() + usize::from(i > 0) > room * self.tokenizer.longest_piece() {
                 break;
@@ -799,7 +815,7 @@ pub(crate) mod tests {
         )
     }
 
-    /// A tagger of two members with random weights, three layers and a band of two tokens
+    /// A tagger of two members with random weights, three layers, and a band of two tokens
     /// either side, whose groups all take `threshold`, at most `max_tokens` a window.
     pub(crate) fn tiny(threshold: f64, max_tokens: usize, precision: Precision) -> Arc<Tagger> {
         let labels: Vec<String> = (0..6).map(|i| format!("\"{i}\":\"T{i}\"")).collect();

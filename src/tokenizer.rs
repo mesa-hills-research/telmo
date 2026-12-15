@@ -1,5 +1,5 @@
-//! Turns token ids back into text, and words into token ids, for the BPE vocabularies of Hugging
-//! Face `tokenizer.json` files that use a Metaspace (`▁`) pre-tokenizer.
+//! Encodes words as token IDs and decodes IDs into text. Supports Hugging Face
+//! `tokenizer.json` files with a BPE vocabulary and a Metaspace (`▁`) pre-tokenizer.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -13,24 +13,21 @@ enum Piece {
     Text(String),
     /// A byte-fallback piece such as `<0x0A>`.
     Byte(u8),
-    /// An added token marked special, such as `<unk>` or `<blank>`, left out of the text.
+    /// An added token marked as special. The decoder omits these tokens (`<unk>`, `<blank>`).
     Control,
 }
 
 #[derive(Debug, Clone)]
 pub struct Tokenizer {
     pieces: Vec<Piece>,
-    /// Pieces past the vocabulary's end for the printable ASCII characters it can't spell, which
-    /// text written after decoding may use and the model never emits.
+    /// Written-only pieces for printable ASCII characters missing from the vocabulary.
     written: Vec<Piece>,
-    /// Whether the file's decoder includes `ByteFallback`, which decodes each run of byte pieces
-    /// on its own and turns a run that isn't valid UTF-8 into one U+FFFD per byte.
+    /// Whether the decoder uses `ByteFallback` to decode each run of byte pieces separately.
     byte_runs: bool,
-    /// The id of each text piece, with `▁` as a space.
+    /// Each text piece's ID. A space stands for `▁`.
     ids: HashMap<String, u32>,
-    /// The id of each byte piece.
     byte_ids: [Option<u32>; 256],
-    /// The BPE merges, from the ids of a pair to the merge's rank and the merged piece's id.
+    /// A map from a pair of IDs to the BPE merge rank and the merged piece's ID.
     merges: HashMap<(u32, u32), (u32, u32)>,
     /// Whether the BPE model spells characters it lacks with byte pieces.
     byte_fallback: bool,
@@ -180,21 +177,22 @@ impl Tokenizer {
         })
     }
 
-    /// The vocabulary size, added tokens included. Written-only pieces come after it.
+    /// Returns the vocabulary size including added tokens. Written-only pieces come after it.
     pub fn len(&self) -> usize {
         self.pieces.len()
     }
 
-    /// Whether `id` is a written-only piece, one Telmo adds past the end of the vocabulary for a
-    /// printable ASCII character the vocabulary can't spell. Text written after decoding, such as
-    /// a spoken form's word or a spoken symbol, may use one, and the model never emits one.
+    /// Returns whether `id` identifies a written-only piece. Telmo assigns IDs beyond the
+    /// vocabulary to printable ASCII characters the model can't spell. The model never emits
+    /// these pieces, but replacements for spoken forms and symbols can use them after
+    /// decoding.
     pub fn is_written_only(&self, id: u32) -> bool {
         (id as usize)
             .checked_sub(self.pieces.len())
             .is_some_and(|k| k < self.written.len())
     }
 
-    /// The piece of `id`, written-only pieces included.
+    /// Looks up `id` in the vocabulary and the written-only pieces.
     fn piece(&self, id: u32) -> Option<&Piece> {
         let id = id as usize;
         (self.pieces.get(id)).or_else(|| self.written.get(id.checked_sub(self.pieces.len())?))
@@ -204,8 +202,8 @@ impl Tokenizer {
         self.pieces.is_empty()
     }
 
-    /// Whether the vocabulary starts with these pieces (as written in the vocabulary, with
-    /// `▁` for spaces). Special tokens match anything.
+    /// Checks whether the vocabulary starts with `pieces`. Use the spelling in the vocabulary
+    /// (`▁` for spaces). Special tokens match any piece.
     pub fn has_pieces(&self, pieces: &[&str]) -> bool {
         pieces.len() <= self.pieces.len()
             && pieces
@@ -214,14 +212,14 @@ impl Tokenizer {
                 .all(|(p, mine)| *mine == Piece::Control || parse_piece(p) == *mine)
     }
 
-    /// Splits text into token ids as the BPE model does, each word with the word-start marker
-    /// `▁` before it, as the Metaspace pre-tokenizer splits text. Characters the vocabulary lacks
-    /// become byte pieces where the model falls back to bytes, written-only pieces for printable
-    /// ASCII, and the unknown token otherwise.
+    /// Encodes text as BPE token IDs. Each word starts with the Metaspace marker `▁`. For
+    /// characters outside the vocabulary, the encoder uses byte pieces when byte fallback is
+    /// available. Otherwise it uses written-only pieces for printable ASCII and the unknown
+    /// token for other characters.
     ///
-    /// This takes a shortcut. The tokenizer file's Unicode normalization (NFKC-like) isn't applied,
-    /// which only matters for compatibility characters such as full-width letters. Apply it if
-    /// callers pass such text.
+    /// shortcut: The encoder skips the tokenizer file's NFKC-like Unicode normalization.
+    /// Callers need to normalize text first only if it contains compatibility characters
+    /// like full-width letters.
     pub fn encode(&self, text: &str) -> Vec<u32> {
         let mut out = Vec::new();
         for word in text.split_whitespace() {
@@ -230,8 +228,8 @@ impl Tokenizer {
         out
     }
 
-    /// Splits text without spaces into token ids as the end of a word, without the word-start
-    /// marker, such as the punctuation after a word.
+    /// Encodes text without spaces as the end of a word. For example, punctuation after a
+    /// word needs no word-start marker.
     pub(crate) fn encode_continuation(&self, text: &str) -> Vec<u32> {
         let mut out = Vec::new();
         self.encode_word(text, false, &mut out);
@@ -259,7 +257,7 @@ impl Tokenizer {
                 None => symbols.extend(self.unk),
             }
         }
-        // Merge the pair of lowest rank, the leftmost of equals, until no pair merges.
+        // At each step merge the pair with the lowest rank. Break ties to the left.
         while let Some((_, i, merged)) = symbols
             .windows(2)
             .enumerate()
@@ -275,8 +273,8 @@ impl Tokenizer {
         out.extend(symbols);
     }
 
-    /// Whether a word may end just before token `id`, which it may if the token starts a word or
-    /// holds no letter or digit (punctuation, a special token).
+    /// Returns whether a word can end just before token `id`. The token must start a word or
+    /// contain no letters or digits, as with punctuation and special tokens.
     pub fn is_word_boundary(&self, id: u32) -> bool {
         match self.piece(id) {
             Some(Piece::Text(t)) => t.starts_with(' ') || !t.chars().any(char::is_alphanumeric),
@@ -285,7 +283,7 @@ impl Tokenizer {
         }
     }
 
-    /// The bytes token `id` adds to the text, with a space for `▁`. Special tokens add none.
+    /// Returns the bytes for token `id`. `▁` adds a space and special tokens add nothing.
     pub(crate) fn piece_bytes(&self, id: u32) -> &[u8] {
         match self.piece(id) {
             Some(Piece::Text(t)) => t.as_bytes(),
@@ -294,12 +292,13 @@ impl Tokenizer {
         }
     }
 
-    /// Joins the pieces of `ids` into text. Special tokens are left out, byte pieces are joined
-    /// into UTF-8, and the space the first word's `▁` stands for is dropped.
+    /// Decodes `ids` into text. The decoder skips special tokens, joins byte pieces into
+    /// UTF-8, and drops the leading space represented by the first `▁`.
     ///
-    /// With a `ByteFallback` decoder, as in Hugging Face's tokenizers, each run of byte pieces
-    /// decodes on its own, and a run that isn't valid UTF-8 becomes one U+FFFD per byte. Without
-    /// it, the bytes of all pieces decode together and each invalid sequence becomes one U+FFFD.
+    /// Hugging Face tokenizers with `ByteFallback` decode each run of byte pieces separately.
+    /// If a run is invalid UTF-8, each byte becomes U+FFFD. Without `ByteFallback` the
+    /// decoder combines the bytes of all pieces and substitutes one U+FFFD per invalid
+    /// sequence.
     pub fn decode(&self, ids: &[u32]) -> String {
         let text = self.decode_raw(ids);
         match text.strip_prefix(' ') {
@@ -308,8 +307,8 @@ impl Tokenizer {
         }
     }
 
-    /// Like [`Tokenizer::decode`], but keeps the space a first word's `▁` stands for, so the
-    /// text of later words can be appended to earlier text.
+    /// Decodes like [`Tokenizer::decode`] but keeps the leading space represented by `▁` so
+    /// the result can follow earlier text.
     pub fn decode_raw(&self, ids: &[u32]) -> String {
         let mut bytes = Vec::new();
         let mut text = String::new();
@@ -332,9 +331,9 @@ impl Tokenizer {
         text
     }
 
-    /// Whether text may be split before token `id`, which follows `prev`. That holds where a word
-    /// starts (a `▁` piece), or next to a CJK character, since Japanese and Chinese have no
-    /// spaces. Never inside the bytes of one character.
+    /// Returns whether the text can split between `prev` and `id`. Splits are allowed at word
+    /// starts (`▁`) or next to CJK characters because Chinese and Japanese text need not have
+    /// spaces between words. A split never separates the bytes of a character.
     pub fn may_split_before(&self, prev: Option<u32>, id: u32) -> bool {
         let piece = |id: u32| self.piece(id);
         match piece(id) {

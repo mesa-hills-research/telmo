@@ -1,20 +1,21 @@
-//! Voice activity detection by the energy of 10 ms frames of 16 kHz audio.
+//! Detects voice activity using the energy of 10 ms frames of 16 kHz audio. The detector
+//! waits for the first 300 ms and sets the noise floor to the quietest frame. The floor falls
+//! quickly toward quieter frames and rises slowly toward louder ones to track the gaps
+//! between words.
 //!
-//! Each frame's energy is compared with a noise floor that falls quickly to quieter frames and
-//! rises slowly toward louder ones, so it follows the quiet moments between words. The floor
-//! starts at the quietest frame of the first 300 ms, which the detector waits for. Speech
-//! starts once the energy stays above a start threshold for 150 ms, and the utterance's audio
-//! begins 300 ms before that onset. It ends once the energy stays below a lower end threshold
-//! for 600 ms, at the end of the last frame above it. An utterance that reaches 30 s is cut at
-//! the quietest frame of its last 2 s and the next one starts there. Audio that opens in
-//! speech, with a first frame above the start threshold and no pause as long as the hangover
-//! before an onset found in its first 2 s, has its first utterance begin at the first sample.
-//! [`VadConfig`] holds these settings. [`Vad::flush`] decides on the frames still waiting when
-//! the audio ends, and [`Vad::look_back`] says how much audio a caller keeps for the utterances
-//! to come.
+//! Speech starts after 150 ms above the start threshold. The utterance includes 300 ms before
+//! the onset. After 600 ms below the lower end threshold, the utterance ends at the last
+//! frame above that threshold. At 30 s the detector cuts at the quietest frame in the last 2
+//! s and starts the next utterance there.
 //!
-//! The events count samples from the first one pushed, and they are the same whatever the
-//! sizes of the chunks the audio comes in.
+//! If the audio opens mid-speech, the first utterance starts at the first sample under two
+//! conditions. The first frame must exceed the start threshold. The detector must also find
+//! an onset in the first 2 s without an intervening pause as long as the hangover.
+//!
+//! [`VadConfig`] controls these settings. [`Vad::flush`] processes pending frames at the end
+//! of the audio. [`Vad::look_back`] gives the amount of audio to retain for future
+//! utterances. Events count samples from the first sample pushed and are independent of chunk
+//! size.
 
 use std::collections::VecDeque;
 
@@ -46,8 +47,7 @@ pub struct VadConfig {
     pub hangover_ms: u32,
     /// The longest utterance, counted from its first sample.
     pub max_utterance_ms: u32,
-    /// How far back from the end of an utterance that's too long to look for a quiet frame to
-    /// cut it at.
+    /// Length of the search window for a quiet frame near the end of an overlong utterance.
     pub cut_search_ms: u32,
 }
 
@@ -68,12 +68,12 @@ impl Default for VadConfig {
     }
 }
 
-/// Frames at the start of the audio whose quietest is the first noise floor, 300 ms. A floor
-/// taken from the first frame alone would sit at the level of speech the audio opens on.
+/// The first 300 ms of frames. The quietest sets the initial noise floor. Using only the
+/// first frame would set the floor at speech level if the recording started with speech.
 const OPENING_FRAMES: usize = 30;
 
-/// Frames from the start of the audio within which an onset can still find that the audio opened
-/// in speech, 2 s. It bounds how far back an utterance can begin.
+/// The first 2 s of frames. Only onsets in this window can extend the utterance back to the
+/// first sample.
 const OPENING_REACH_FRAMES: usize = 200;
 
 /// What the detector found, at sample indices counted from the first sample pushed.
@@ -83,12 +83,14 @@ pub enum VadEvent {
     /// (never before the previous utterance's end), and its speech at `onset`, the first
     /// sample of the first loud frame.
     Start { audio_from: u64, onset: u64 },
-    /// The utterance ended at `speech_end`, and the detector decided at `decided_at`, the end
-    /// of the frame that ended it. Normally that's `hangover_ms` after the end of the last
-    /// loud frame, which is `speech_end`. `cut` is true when the utterance reached
-    /// `max_utterance_ms` instead. It then ends at the middle of its quietest frame of the last
-    /// `cut_search_ms`, where the next utterance starts, or at the end of its last loud frame
-    /// if that quiet frame lies in the pause going on.
+    /// Speech ended at `speech_end`. The detector made the decision at `decided_at`, the end
+    /// of the frame that triggered it. Normally `speech_end` is the end of the last loud
+    /// frame and the decision follows `hangover_ms` later.
+    ///
+    /// `cut` indicates the utterance reached `max_utterance_ms`. The next utterance starts
+    /// where this one ends, at the midpoint of the quietest frame in the last
+    /// `cut_search_ms`. If that frame falls in the current pause, the utterance ends at the
+    /// last loud frame instead.
     End {
         speech_end: u64,
         decided_at: u64,
@@ -203,9 +205,9 @@ impl Vad {
         (self.frames + opening) * FRAME as u64 + self.frame_fill as u64
     }
 
-    /// The most samples before the newest one pushed at which an utterance found later can
-    /// begin, whatever the size of the pieces pushed. A caller that keeps this much audio before
-    /// the newest sample has the audio of every utterance to come.
+    /// Returns the maximum number of samples before the newest sample at which a future
+    /// utterance can start. Retaining this much audio covers every future utterance
+    /// regardless of chunk size.
     pub fn look_back(&self) -> u64 {
         let onset = (self.onset_frames * FRAME) as u64 + self.pre_roll;
         let opening = (OPENING_REACH_FRAMES * FRAME) as u64;
@@ -213,10 +215,9 @@ impl Vad {
         onset.max(opening).max(cut)
     }
 
-    /// Decides on the frames held back to set the first noise floor, as at the end of the
-    /// audio, and returns the events they complete. Audio shorter than the 300 ms the floor
-    /// waits for is otherwise never decided. A last frame shorter than 10 ms is left out, as
-    /// [`Vad::push`] leaves it until it's whole.
+    /// Processes frames buffered for the initial noise floor and returns any resulting
+    /// events. Call at the end of the audio to handle recordings shorter than 300 ms. A final
+    /// frame shorter than 10 ms is omitted because [`Vad::push`] waits for a complete frame.
     pub fn flush(&mut self) -> Vec<VadEvent> {
         let mut events = Vec::new();
         if self.opening.as_ref().is_some_and(|o| !o.is_empty()) {
@@ -860,10 +861,10 @@ mod tests {
         }
     }
 
-    /// Joins the utterances of LibriSpeech lists (`id<TAB>wav<TAB>text`) with 1.5 s between
-    /// them over noise at -55 dB, and counts the source utterances found as one, as several
-    /// (split at a pause longer than the hangover or cut for length) and as none (merged into
-    /// the one before or missed).
+    /// Joins utterances from LibriSpeech lists (`id<TAB>wav<TAB>text`) over noise at -55 dB
+    /// with gaps of 1.5 s. Counts how many source utterances produce one detection, several,
+    /// or none. A long pause exceeding the hangover or a length limit can split an utterance.
+    /// An utterance with no detection was missed or merged into the previous one.
     ///
     /// ```text
     /// LIBRISPEECH_LISTS=test-clean.tsv,test-other.tsv cargo test --lib vad -- --ignored --nocapture

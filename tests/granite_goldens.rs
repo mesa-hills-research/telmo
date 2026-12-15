@@ -431,9 +431,9 @@ fn the_scalar_kernels_give_the_same_text() {
     }
 }
 
-/// Runs every clip through a model with narrow weights, comparing each saved block's output by
-/// cosine similarity and the CTC tokens with the reference. Returns the worst cosine, the clips
-/// with identical tokens and the number of clips.
+/// Runs every clip with narrow weights and compares the saved block outputs and CTC tokens
+/// against the reference. Returns the lowest cosine similarity, the number of clips with
+/// identical tokens, and the total clip count.
 fn check_narrow(label: &str, model: &Granite) -> (f64, usize, usize) {
     let (mut worst, mut same, mut total) = (1f64, 0, 0);
     for mut clip in clips() {

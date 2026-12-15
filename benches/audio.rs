@@ -1,5 +1,5 @@
-//! Time per second of audio of the streaming audio steps, each fed 20 ms blocks of a minute of
-//! noise, best of three runs.
+//! Measures processing time per second of audio for each streaming step. Each step receives a
+//! minute of noise in 20 ms blocks. The benchmark reports the best of three runs.
 //!
 //! ```text
 //! cargo bench --bench audio

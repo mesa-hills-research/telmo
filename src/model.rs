@@ -1,4 +1,4 @@
-//! Either supported model, chosen by its pack's model name or its `config.json`.
+//! Selects a model by the name in its pack or by its `config.json`.
 
 use std::path::Path;
 
@@ -22,8 +22,8 @@ pub enum ModelType {
 }
 
 impl ModelType {
-    /// The model at `path`, a pack, a checkpoint directory or a GGUF file (which only Parakeet
-    /// has).
+    /// Detects the model at `path` from a pack, a checkpoint directory, or a GGUF file. Only
+    /// Parakeet supports GGUF.
     pub fn detect(path: &Path) -> Result<ModelType> {
         if path.is_dir() {
             let config = path.join("config.json");
@@ -54,7 +54,7 @@ impl ModelType {
         }
     }
 
-    /// The model name its packs carry.
+    /// Returns the model name stored in packs.
     pub fn pack_model(self) -> &'static str {
         match self {
             ModelType::Parakeet => parakeet::PACK_MODEL,
@@ -62,11 +62,11 @@ impl ModelType {
         }
     }
 
-    /// The model Telmo uses unless a language asks for the other, Granite Speech. Its int8
-    /// pack (477 MB) transcribes LibriSpeech more accurately than Parakeet does in f32.
+    /// Granite Speech is the default for languages it supports. Its int8 pack (477 MB) is
+    /// more accurate on LibriSpeech than Parakeet in f32.
     pub const DEFAULT: ModelType = ModelType::Granite;
 
-    /// The languages the model transcribes, as ISO 639-1 codes.
+    /// Returns the ISO 639-1 codes for the languages this model transcribes.
     pub fn languages(self) -> &'static [&'static str] {
         match self {
             ModelType::Granite => &["en", "fr", "de", "es", "pt", "it", "ja"],
@@ -77,9 +77,9 @@ impl ModelType {
         }
     }
 
-    /// The model for a language, given as an ISO 639-1 code with or without a region (`fr`,
-    /// `pt-BR`, `de_de`). That's the default model where it covers the language, Parakeet for
-    /// the other European languages it covers, and none for languages neither knows.
+    /// Selects a model by ISO 639-1 code with or without a region (`fr`, `pt-BR`, `de_de`).
+    /// Returns the default model if it supports the language, Parakeet for the other European
+    /// languages it supports, and `None` otherwise.
     pub fn for_language(code: &str) -> Option<ModelType> {
         let language = code
             .split(['-', '_'])
@@ -91,9 +91,9 @@ impl ModelType {
             .find(|m| m.languages().contains(&language.as_str()))
     }
 
-    /// The 8-bit precision that keeps the model's word error rate on LibriSpeech within a paired
-    /// bootstrap's 95% interval of its full weights, q8_0 for Parakeet and int8 for Granite.
-    /// Packs in it take about a quarter of f32's memory.
+    /// Returns q8_0 for Parakeet and int8 for Granite. These 8-bit packs use about a quarter
+    /// of the memory of f32. On LibriSpeech the change in word error rate from full precision
+    /// falls within the 95% interval from a paired bootstrap.
     pub fn recommended_precision(self) -> Precision {
         match self {
             ModelType::Parakeet => Precision::Q8_0,
@@ -122,7 +122,8 @@ pub enum Model {
 }
 
 impl Model {
-    /// Loads the model at `path`, a pack or what [`Parakeet::load`] or [`Granite::load`] takes.
+    /// Loads a model from a pack or any path accepted by [`Parakeet::load`] or
+    /// [`Granite::load`].
     pub fn load(path: &Path, options: &Options) -> Result<Model> {
         let is_pack = path.is_file() && path.extension().and_then(|e| e.to_str()) != Some("gguf");
         if is_pack {
@@ -134,7 +135,7 @@ impl Model {
         })
     }
 
-    /// Builds the model a pack holds.
+    /// Builds the model from a pack.
     pub fn from_pack(pack: &Pack, options: &Options) -> Result<Model> {
         Ok(match ModelType::of_pack(pack)? {
             ModelType::Parakeet => Model::Parakeet(Box::new(Parakeet::from_pack(pack, options)?)),
@@ -142,7 +143,7 @@ impl Model {
         })
     }
 
-    /// The model's name for messages.
+    /// Returns the model name for use in messages.
     pub fn name(&self) -> &'static str {
         match self {
             Model::Parakeet(_) => "Parakeet TDT",
@@ -158,9 +159,9 @@ impl Model {
         }
     }
 
-    /// Transcribes 16 kHz mono samples, favouring special words, writing spoken forms as their
-    /// words and leaving out the list's fillers. With [`SpecialWords::new`], it's
-    /// [`Model::transcribe`].
+    /// Transcribes 16 kHz mono samples. Favours special words, replaces spoken forms with
+    /// their written equivalents, and removes the fillers selected in the list. Passing
+    /// [`SpecialWords::new`] gives the same result as [`Model::transcribe`].
     pub fn transcribe_biased(&self, samples: &[f32], words: &SpecialWords) -> Result<Transcript> {
         match self {
             Model::Parakeet(m) => m.transcribe_biased(samples, words),
@@ -168,14 +169,14 @@ impl Model {
         }
     }
 
-    /// The special words with no spelling this model's vocabulary can use, which decoding leaves
-    /// out, and why. Spoken forms are listed by the form, also when it's their word the
-    /// vocabulary can't spell.
+    /// Lists the special words the decoder skips because the model's vocabulary can't spell
+    /// them. Includes the reason for each rejection. A spoken form appears under its spoken
+    /// name even if the written replacement caused the rejection.
     pub fn unusable_special_words(&self, words: &SpecialWords) -> Vec<(String, Rejection)> {
         Compiled::new(words, self.tokenizer()).1
     }
 
-    /// The model's tokenizer.
+    /// Returns the model's tokenizer.
     pub fn tokenizer(&self) -> &Tokenizer {
         match self {
             Model::Parakeet(m) => m.tokenizer(),
@@ -197,7 +198,7 @@ impl Model {
         }
     }
 
-    /// The precision of the weight matrices, if they share one.
+    /// Returns the precision of the weight matrices if they all use the same one.
     pub fn precision(&self) -> Option<Precision> {
         match self {
             Model::Parakeet(m) => m.precision(),
@@ -205,7 +206,7 @@ impl Model {
         }
     }
 
-    /// Bytes of weights held in memory.
+    /// Returns the number of bytes of weights in memory.
     pub fn weight_bytes(&self) -> usize {
         match self {
             Model::Parakeet(m) => m.weight_bytes(),
