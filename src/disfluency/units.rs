@@ -105,7 +105,7 @@ below above past behind ahead off read bred educated dressed behaved might may";
 const NOT_LY: [&str; 5] = ["only", "early", "really", "family", "likely"];
 
 /// The spelling and punctuation features of a word.
-const SPELLING: [&str; 20] = [
+const SPELLING: [&str; 21] = [
     "hes",
     "comma",
     "end",
@@ -121,6 +121,7 @@ const SPELLING: [&str; 20] = [
     "numeric",
     "digits",
     "short3",
+    "cut_mark",
     "hes_um",
     "plural_hes",
     "quoted",
@@ -426,6 +427,7 @@ pub(super) fn base(network: &Network, words: &[&str]) -> Vec<Vec<f32>> {
             ("numeric", digit || has_class("numword", a)),
             ("digits", digit),
             ("short3", (1..=3).contains(&length)),
+            ("cut_mark", w.ends_with('-')),
             // A hesitation that is never a unit or a word ("um", "uhm", "err").
             (
                 "hes_um",
@@ -493,7 +495,7 @@ fn hand_written_network() -> &'static (Network, Vec<(usize, &'static str)>) {
 
         // Composite flags of a word and its neighbours.
         let mut a = Vec::new();
-        // A short token that isn't a word, a cut-off fragment ("th", "s", "cha").
+        // A short token that might be a cut-off fragment ("th", "s", "cha").
         let block: Vec<Input> = [
             (0, "known"),
             (0, "punct"),
@@ -518,6 +520,16 @@ fn hand_written_network() -> &'static (Network, Vec<(usize, &'static str)>) {
             &[(0, "len1"), (0, "len2")],
             &block,
             Some(-1.0),
+        );
+        // A capital can name a letter even before a word starting with it ("C code").
+        s.unit(
+            &mut a,
+            "initial",
+            "",
+            &[(0, "cap"), (0, "len1")],
+            &[],
+            &[(0, "cut_mark")],
+            None,
         );
         // The word starts a sentence, after its start, a sentence end, a hesitation, or a
         // marker that does ("Okay so I think").
@@ -810,7 +822,7 @@ fn hand_written_network() -> &'static (Network, Vec<(usize, &'static str)>) {
         );
         // A cut-off word that the next word, or the one after a hesitation or fragment,
         // completes ("des design"), and a cut-off "a" or "i".
-        let not_short = [(0, "known"), (0, "allcaps"), (0, "meant")];
+        let not_short = [(0, "known"), (0, "allcaps"), (0, "initial"), (0, "meant")];
         s.unit(
             &mut c,
             "cut1",
@@ -885,17 +897,28 @@ fn hand_written_network() -> &'static (Network, Vec<(usize, &'static str)>) {
             &block,
             None,
         );
-        // A fragment on its own ("the s the").
-        s.unit(&mut c, "frag_alone", "RM", &[(0, "frag")], &[], &[], None);
+        // Only a lone lower-case letter counts as a fragment on its own. Other short
+        // words ("app", "C", "cpu") need a cut mark or a repeat around them ("the th the").
         s.unit(
             &mut c,
-            "frag_cap_alone",
+            "frag_letter",
             "RM",
-            &[(0, "frag_cap")],
+            &[(0, "frag"), (0, "len1")],
             &[],
             &[],
             None,
         );
+        for (name, sign) in [("frag_cut", (0, "cut_mark")), ("frag_gap", (-1, "same2"))] {
+            s.unit(
+                &mut c,
+                name,
+                "RM",
+                &[sign],
+                &[(0, "frag"), (0, "frag_cap")],
+                &[],
+                Some(-1.0),
+            );
+        }
         // A sentence-opening "so", "well" or "I mean" before a clause, and "so" or "well" before
         // two ordinary words.
         for (name, word, lexical, after) in [
@@ -1483,16 +1506,40 @@ mod tests {
             marked("we will move to f conceptual design"),
             "we will move to [f/RM] conceptual design"
         );
-        // A short code word reads as a fragment here, and the symbols guard keeps it.
         assert_eq!(
             marked("So in source slash engine dot rs in the loop"),
-            "[So/F] in source slash engine dot [rs/RM] in the loop"
+            "[So/F] in source slash engine dot rs in the loop"
         );
         assert_eq!(
             marked("So in src/engine.rs in the loop"),
             "[So/F] in src/engine.rs in the loop"
         );
         assert!(hand_written(&[]).is_empty());
+    }
+
+    #[test]
+    fn short_acronyms_are_words_even_when_heard_in_lower_case() {
+        let text = "The cpu and gpu run the gpt model through an api for the llm service.";
+        assert_eq!(marked(text), text);
+        assert_eq!(marked("the des design"), "the [des/RM] design");
+        assert_eq!(
+            marked("the cpu cpu temperature"),
+            "the [cpu/RM] cpu temperature"
+        );
+    }
+
+    #[test]
+    fn a_short_word_is_not_evidence_of_a_cut_off() {
+        for text in [
+            "The app uses git and ssh over tls.",
+            "The vm ran the C code in the tui and the cli.",
+            "The pr fixes the oom error.",
+            "Open Ar co in the dev env.",
+        ] {
+            assert_eq!(marked(text), text);
+        }
+        assert_eq!(marked("the tra- model"), "the [tra-/RM] model");
+        assert_eq!(marked("the th the model"), "[the/RM] [th/RM] the model");
     }
 
     #[test]

@@ -935,7 +935,7 @@ pub(crate) mod tests {
         let hand_written = Tagger::hand_written();
         assert_eq!(
             clean(&hand_written, path, None),
-            "In source slash engine dot in the loop function,"
+            "In source slash engine dot rs in the loop function,"
         );
         for tagger in [&hand_written, &*tiny(2.0, 128, Precision::F32)] {
             for (text, want) in [

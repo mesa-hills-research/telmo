@@ -30,11 +30,11 @@ part of it, whatever `set_fillers` says. Special words and spoken forms' words a
 The rules read a word in any spelling as a word, so "So in src/engine.rs" loses its "So" just as
 "So in source slash engine dot rs" does.
 
-`Tagger::hand_written()` is a tagger with no pack, a network of hand-set rules over each word's
-spelling, its word class and the next three words. Beside the fillers it takes out cut-off words
-and fragments ("the des design"), a word or two-word phrase said again, also across a
-hesitation or fragment ("who w who"), and sentence-opening and trailing markers. It runs an
-utterance in well under a millisecond.
+`Tagger::hand_written()` needs no pack. Its rules use each word's spelling, word class, and
+next three words. They remove cut-off words ("the des design"), repeated words and two-word
+phrases, and opening and trailing markers. A short word can be a name or an acronym. Apart
+from a lone lower-case letter, the rules look for a completion, a trailing hyphen, or a
+repeat around it ("who w who") before treating it as a fragment.
 
 ## Guards
 
