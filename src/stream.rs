@@ -417,7 +417,7 @@ impl UtteranceStream {
     ) -> PassText {
         let mut context = heard.tokens;
         let heard = context.split_off(heard.new);
-        let heard = self.drop_repeats(tokenizer, config, heard, &context);
+        let (heard, late_end) = self.drop_repeats(tokenizer, config, heard, &context);
         let none = Spoken::default();
         let spoken = self.words.as_ref().map_or(&none, |w| &w.spoken);
         let hyp = write_spoken(spoken, tokenizer, &heard);
@@ -434,6 +434,21 @@ impl UtteranceStream {
             None => hyp,
         };
         let words = split_words(tokenizer, self.last_settled, &hyp);
+        // A later pass can hear "Done. We" after "Done" settled without a mark.
+        // Keep the new mark with the capital, both for agreement and for display.
+        // The first word still has its own spelling and frames for repeat detection.
+        let late_end = late_end.filter(|_| {
+            words.first().is_some_and(|w| {
+                let first = tokenizer.decode(&word_ids(&hyp, w));
+                fillers::split(&first).1.starts_with(char::is_uppercase)
+            })
+        });
+        let output_ids = |range: Range<usize>| {
+            let mark = late_end.filter(|_| range.start == 0 && !range.is_empty());
+            mark.into_iter()
+                .chain(hyp[range].iter().map(|h| h.id))
+                .collect::<Vec<_>>()
+        };
         // Where the model last heard speech, taken as the last token heard with a letter or
         // digit, since punctuation often comes in the silence after the words.
         let last_word_end = heard
@@ -465,7 +480,7 @@ impl UtteranceStream {
             // audio a model may close it with punctuation that the next audio contradicts.
             while settle + 1 < words.len()
                 && settle < self.previous.len()
-                && word_ids(&hyp, &words[settle]) == self.previous[settle]
+                && output_ids(words[settle].start..words[settle].end) == self.previous[settle]
                 && hyp[words[settle].end - 1].end_frame * FRAME <= limit
             {
                 settle += 1;
@@ -505,8 +520,8 @@ impl UtteranceStream {
             }
         }
         let settled_tokens = words.get(settle.wrapping_sub(1)).map_or(0, |w| w.end);
-        let settled_ids: Vec<u32> = hyp[..settled_tokens].iter().map(|h| h.id).collect();
-        let tentative_ids: Vec<u32> = hyp[settled_tokens..].iter().map(|h| h.id).collect();
+        let settled_ids = output_ids(0..settled_tokens);
+        let tentative_ids = output_ids(settled_tokens..hyp.len());
         let mut from: usize = 0;
         for w in &words[..settle] {
             let to = hyp[w.end - 1].heard_end;
@@ -540,7 +555,10 @@ impl UtteranceStream {
         }
         let keep = self.recent.len().saturating_sub(KEPT);
         self.recent.drain(..keep);
-        self.previous = words[settle..].iter().map(|w| word_ids(&hyp, w)).collect();
+        self.previous = words[settle..]
+            .iter()
+            .map(|w| output_ids(w.start..w.end))
+            .collect();
         let mut settled = tokenizer.decode_raw(&settled_ids);
         let mut tentative = tokenizer.decode_raw(&tentative_ids);
         // A later pass can change "Done. We" to "Done, we" after the period has settled.
@@ -591,16 +609,17 @@ impl UtteranceStream {
     /// heard of the settled audio before `hyp`, and the new tokens together, so a word that
     /// starts on the settled audio stays whole. [`heard_again`] matches the last settled words
     /// to them, and the leading new words it matches go if they end within
-    /// `config.repeat_window` of the settled text.
+    /// `config.repeat_window` of the settled text. Returns a newly heard sentence end
+    /// separately so it can settle with the following word.
     fn drop_repeats(
         &self,
         tokenizer: &Tokenizer,
         config: &PassConfig,
         mut hyp: Vec<Hyp>,
         context: &[Hyp],
-    ) -> Vec<Hyp> {
+    ) -> (Vec<Hyp>, Option<u32>) {
         if self.last_settled.is_none() {
-            return hyp;
+            return (hyp, None);
         }
         let mut skip = 0;
         let mut prev = self.last_settled;
@@ -650,8 +669,14 @@ impl UtteranceStream {
             }
             end = w.end;
         }
-        hyp.drain(..end - context.len());
-        hyp
+        let dropped = end - context.len();
+        let late_end = hyp[..dropped]
+            .last()
+            .map(|h| h.id)
+            .filter(|&id| matches!(tokenizer.piece_bytes(id), b"." | b"?" | b"!"))
+            .filter(|_| self.settled.ends_with(char::is_alphanumeric));
+        hyp.drain(..dropped);
+        (hyp, late_end)
     }
 
     /// Re-encodes the unsettled audio with up to `config.context` of settled audio before it,
@@ -2567,6 +2592,81 @@ mod tests {
             assert_eq!(last.settled, want);
             assert_eq!(next.tentative, want);
         }
+    }
+
+    #[test]
+    fn a_sentence_end_heard_after_a_settled_word_stays_with_the_next_word() {
+        let json = r#"{"added_tokens":[{"id":0,"content":"<blank>","special":true}],
+            "model":{"type":"BPE","vocab":{"<blank>":0,"▁Luma":1,"▁when":2,".":3,
+            "▁When":4,"▁we":5,"?":6,"!":7,",":8,"s":9},"merges":[]}}"#;
+        let tok = Tokenizer::from_json(json.as_bytes()).unwrap();
+        let mut light = fillers();
+        light.set_punctuation(crate::disfluency::Punctuation::for_language("en"));
+        for list in [SpecialWords::new(), light] {
+            for (before, piece, word, want) in [
+                (None, 3, 4, ". When we"),
+                (None, 6, 4, "? When we"),
+                (None, 7, 4, "! When we"),
+                (Some(3), 3, 4, " When we"),
+                (None, 3, 2, " when we"),
+                (None, 8, 2, " when we"),
+                (None, 9, 2, " when we"),
+            ] {
+                let mut stream = stream_for(&list, &tok, 50);
+                let mut pass = |tokens: &[(u32, usize)], mode| {
+                    let heard = window(&stream, tokens);
+                    stream.settle(&tok, heard, &PassConfig::default(), mode)
+                };
+                let mut first = vec![(1, 0)];
+                if let Some(id) = before {
+                    first.push((id, 1));
+                }
+                first.push((2, 40));
+                pass(&first, PassMode::Tentative);
+                let early = pass(&first, PassMode::Tentative);
+                assert_eq!(
+                    early.settled,
+                    if before.is_some() { " Luma." } else { " Luma" }
+                );
+                let tokens = [(1, 0), (piece, 2), (word, 40), (5, 42)];
+                // The period follows a repeat of the word. Other pieces come alone.
+                let later = if piece == 3 {
+                    &tokens[..]
+                } else {
+                    &tokens[1..]
+                };
+                let next = pass(later, PassMode::Tentative);
+                let last = pass(later, PassMode::Final);
+                assert_eq!(last.settled, want);
+                assert_eq!(next.tentative, want);
+            }
+        }
+    }
+
+    #[test]
+    fn passes_must_agree_on_a_late_period_before_its_word_settles() {
+        let (mut stream, tok) = stream_with(&SpecialWords::new(), 50);
+        stream.settled = " city".into();
+        stream.last_settled = Some(44);
+        stream.recent = vec![settled(&tok, &[44], 0..2)];
+        stream.resume = Resume::Ctc { frame: 2, prev: 44 };
+        let mut pass = |tokens: &[(u32, usize)]| {
+            let heard = Heard {
+                tokens: hyps(tokens).collect(),
+                new: 1,
+            };
+            stream.settle(&tok, heard, &PassConfig::default(), PassMode::Tentative)
+        };
+        // The first pass hears "city New York", then two hear "city. New York".
+        let plain = &[(44, 0), (42, 6), (43, 40)];
+        let marked = &[(44, 0), (60, 3), (42, 6), (43, 40)];
+        assert_eq!(pass(plain).tentative, " New York");
+        let changed = pass(marked);
+        assert_eq!(changed.settled, "");
+        assert_eq!(changed.tentative, ". New York");
+        let agreed = pass(marked);
+        assert_eq!(agreed.settled, ". New");
+        assert_eq!(agreed.tentative, " York");
     }
 
     #[test]

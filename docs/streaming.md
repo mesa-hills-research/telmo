@@ -56,7 +56,9 @@ stream.finish()?;
    1.3 s. Tentative text shows as early as before. When the utterance ends, a last pass settles
    everything. If a pass hears "Done, we" after an earlier pass heard "Done. We" and settled
    the period, the next word keeps the capital even if it changes from "we" to "they".
-   Special spellings keep their own case. With a list that leaves out
+   Special spellings keep their own case. If "Done" settled without a mark and a later
+   pass hears "Done. We", the new period settles with "We". The same holds for a question
+   mark or an exclamation mark before a capital. With a list that leaves out
    [disfluencies](disfluencies.md), nothing settles before the last pass. It settles the
    whole utterance cleaned.
 5. A sentence end that closes an utterance stays tentative until the next utterance's first words
