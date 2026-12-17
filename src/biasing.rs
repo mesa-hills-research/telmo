@@ -965,6 +965,16 @@ impl Compiled {
     /// and the guards read ten words ahead. A stream's text so far loses only its fillers, and
     /// the guards read three. Then capitals and punctuation are fixed.
     pub fn edits(&self, context: &Context, texts: &[&str], whole: bool) -> Vec<Edit> {
+        self.edits_with_end(context, texts, whole).0
+    }
+
+    /// Returns the edits and whether the punctuation rules dropped the last period.
+    pub fn edits_with_end(
+        &self,
+        context: &Context,
+        texts: &[&str],
+        whole: bool,
+    ) -> (Vec<Edit>, bool) {
         let guards = (self.guards).map(|g| if whole { g } else { g.streamed() });
         let guards = guards.as_ref();
         let protected = &self.protected;
@@ -980,11 +990,11 @@ impl Compiled {
             (None, Some(f)) => fillers(f),
             (None, None) => vec![Edit::Keep; texts.len()],
         };
-        if let Some(punctuation) = &self.punctuation {
+        let dropped_period = self.punctuation.as_ref().is_some_and(|punctuation| {
             let special = protected.words(context.tail(), texts);
-            punctuation.fix(texts, &mut edits, context, &special);
-        }
-        edits
+            punctuation.fix(texts, &mut edits, context, &special)
+        });
+        (edits, dropped_period)
     }
 
     /// `tokens` with the fillers, or the fillers and disfluencies, left out, if any are to go,

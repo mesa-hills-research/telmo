@@ -352,15 +352,15 @@ impl Punctuation {
         punctuation::punctuate(words, self.wide, &[])
     }
 
-    /// Fixes the words that `edits` keep. The text before them stays as it is and special
-    /// words keep their case.
+    /// Fixes the words that `edits` keep and returns whether the last one lost its period.
+    /// The text before them stays as it is and special words keep their case.
     pub(crate) fn fix(
         &self,
         words: &[&str],
         edits: &mut [Edit],
         context: &Context,
         special: &[bool],
-    ) {
+    ) -> bool {
         let before = context.last();
         let kept: Vec<(usize, String)> = (words.iter().zip(edits.iter()).enumerate())
             .filter_map(|(i, (word, edit))| match edit {
@@ -384,6 +384,8 @@ impl Punctuation {
             }))
             .collect();
         let fixed = punctuation::punctuate(&list, self.wide, &holds);
+        let dropped_period = kept.last().is_some_and(|(_, text)| text.ends_with('.'))
+            && fixed.last().is_some_and(|text| !text.ends_with('.'));
         for ((i, now), new) in kept
             .iter()
             .zip(fixed.into_iter().skip(usize::from(before.is_some())))
@@ -392,7 +394,20 @@ impl Punctuation {
                 edits[*i] = Edit::Change(new);
             }
         }
+        dropped_period
     }
+}
+
+/// Whether a capital after a pause is likely to come from starting a new utterance.
+/// Leave possible names alone, including the auxiliaries May and Will.
+pub(crate) fn lower_after_pause(word: &str) -> bool {
+    let lower = crate::fillers::split(word)
+        .1
+        .to_lowercase()
+        .replace('’', "'");
+    !matches!(lower.as_str(), "may" | "will" | "i")
+        && !lower.starts_with("i'")
+        && (units::has_class("func", &lower) || units::has_class("sent_adverb", &lower))
 }
 
 /// Converts a tagger's checkpoint into pack entries in `precision`. `src` holds the weights
