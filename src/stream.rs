@@ -219,8 +219,8 @@ pub struct UtteranceStream {
     recent: Vec<SettledWord>,
     /// The previous pass's unsettled words, as token ids.
     previous: Vec<Vec<u32>>,
-    /// The capitalized word heard just after a sentence end in the pass that settled the mark.
-    next_capital: Option<String>,
+    /// Whether the pass that settled a sentence end heard a capital after it.
+    capitalize_next: bool,
     granite: Option<GraniteStream>,
     /// Parakeet's log-mel frames, computed once as the audio arrives.
     log_mel: Option<LogMelStream>,
@@ -277,7 +277,7 @@ impl UtteranceStream {
             last_settled: None,
             recent: Vec::new(),
             previous: Vec::new(),
-            next_capital: None,
+            capitalize_next: false,
             granite,
             log_mel,
             settled: String::new(),
@@ -544,28 +544,24 @@ impl UtteranceStream {
         let mut settled = tokenizer.decode_raw(&settled_ids);
         let mut tentative = tokenizer.decode_raw(&tentative_ids);
         // A later pass can change "Done. We" to "Done, we" after the period has settled.
-        // Keep the capital heard with that period if the same word still follows it.
-        if let Some(first) = &self.next_capital {
+        // Keep the capital heard with the period even if the first word changes.
+        if self.capitalize_next {
             let text = if settled.is_empty() {
                 &mut tentative
             } else {
                 &mut settled
             };
-            if let Some(word) = text.split_whitespace().next()
-                && fillers::split(word).1.eq_ignore_ascii_case(first)
-            {
-                *text = capitalized(text, self.words.as_deref());
-            }
+            *text = capitalized(text, self.words.as_deref());
         }
         if !settled.is_empty() {
-            self.next_capital = settled
+            self.capitalize_next = settled
                 .split_whitespace()
                 .next_back()
-                .filter(|word| disfluency::capital_after(word))
-                .and_then(|_| tentative.split_whitespace().next())
-                .map(|word| fillers::split(word).1)
-                .filter(|core| core.starts_with(char::is_uppercase))
-                .map(str::to_owned);
+                .is_some_and(disfluency::capital_after)
+                && tentative
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|word| fillers::split(word).1.starts_with(char::is_uppercase));
         }
         self.settled.push_str(&settled);
         let (settled, tentative) = match self.words.as_deref() {
@@ -2149,7 +2145,7 @@ mod tests {
             last_settled: None,
             recent: Vec::new(),
             previous: Vec::new(),
-            next_capital: None,
+            capitalize_next: false,
             granite: None,
             log_mel: None,
             settled: String::new(),
@@ -2553,24 +2549,24 @@ mod tests {
     #[test]
     fn a_settled_period_survives_a_later_pass_hearing_a_comma() {
         let tok = word_tokenizer(&["Done.", "We", "Done,", "we", "ship", "it.", "they"]);
-        let mut stream = stream_for(&SpecialWords::new(), &tok, 50);
-        stream.words = None;
-        let mut pass = |tokens: &[(u32, usize)], mode| {
-            let heard = window(&stream, tokens);
-            stream.settle(&tok, heard, &PassConfig::default(), mode)
-        };
-        let first = &[(1, 0), (2, 40)];
-        let later = &[(3, 0), (4, 40), (5, 42), (6, 44)];
-        pass(first, PassMode::Tentative);
-        let early = pass(first, PassMode::Tentative);
-        assert_eq!(early.settled, " Done.");
-        assert_eq!(early.tentative, " We");
-        let different = pass(&[(3, 0), (7, 40)], PassMode::Tentative);
-        assert_eq!(different.tentative, " they");
-        let next = pass(later, PassMode::Tentative);
-        assert_eq!(next.tentative, " We ship it.");
-        let last = pass(later, PassMode::Final);
-        assert_eq!(last.settled, " We ship it.");
+        for (word, want) in [(4, " We ship it."), (7, " They ship it.")] {
+            let mut stream = stream_for(&SpecialWords::new(), &tok, 50);
+            stream.words = None;
+            let mut pass = |tokens: &[(u32, usize)], mode| {
+                let heard = window(&stream, tokens);
+                stream.settle(&tok, heard, &PassConfig::default(), mode)
+            };
+            let first = &[(1, 0), (2, 40)];
+            let later = &[(3, 0), (word, 40), (5, 42), (6, 44)];
+            pass(first, PassMode::Tentative);
+            let early = pass(first, PassMode::Tentative);
+            assert_eq!(early.settled, " Done.");
+            assert_eq!(early.tentative, " We");
+            let next = pass(later, PassMode::Tentative);
+            let last = pass(later, PassMode::Final);
+            assert_eq!(last.settled, want);
+            assert_eq!(next.tentative, want);
+        }
     }
 
     #[test]
