@@ -86,9 +86,14 @@ word before, and a capital at a sentence's start moves to the next word.
 ## Capitals and punctuation
 
 `words.set_punctuation(Punctuation::for_language("en"))` fixes capitals and punctuation after the
-cleanup. The pronoun "i" takes a capital, and a period goes where a speaker only paused, after a
-word that leaves its sentence unfinished ("I'll take the. Red one."), before a one-word sentence
-or a short fragment with no verb, and before "than". The next word then goes on in lower case
+cleanup. The pronoun "i" takes a capital. A plain lower-case word takes one after a sentence end
+("It's done. we can ship." becomes "It's done. We can ship."). The rules leave the next word's
+case alone after initials, common titles, dotted abbreviations, and ellipses. If a pause leaves
+an extra period, the next word can get an extra capital too.
+
+A period goes where a speaker only paused, after a word that leaves its sentence unfinished
+("I'll take the. Red one."), before a one-word sentence or a short fragment with no verb, and
+before "than". The next word then goes on in lower case
 where it should. A comma goes from a word that can't end a clause, where a hesitation that went
 left it ("the, uh, little" gives "the little"), and with the rules on they decide every such
 comma. Only a letter's case and the marks at a word's end change.
@@ -126,7 +131,8 @@ where the pause was. [Streaming](streaming.md) says how the pause is decided.
 Without a tagger, words settle as the stream goes. The guards and the punctuation rules look up to
 three words ahead, so a word can settle before the words that would change their decision come,
 and a list whose third item comes later than that loses its first item.
-Punctuation never changes a settled word, and a period that settled keeps the next word's capital.
+A period that settled gives the next word a capital. At a pause the stream decides the mark
+and the next word's case together when speech resumes.
 
 ## The pack
 

@@ -40,7 +40,7 @@ pub use bpe::ByteLevelTokenizer;
 pub use encoder::Config;
 
 use crate::error::{Error, Result};
-use crate::fillers::{Edit, Fillers, Protected};
+use crate::fillers::{Context, Edit, Fillers, Protected};
 use crate::json;
 use crate::kernels::{Isa, Kernels};
 use crate::pack::{MemorySink, Pack, Sink};
@@ -318,10 +318,11 @@ impl Guards {
     }
 }
 
-/// Capitals and punctuation, fixed after the cleanup. The pronoun "i" takes a capital, a period
-/// goes where a speaker only paused, after a word that leaves its sentence unfinished ("I'll take
-/// the. Red one.") or around a one-word sentence ("a patch. Release. That is"), the next word then
-/// going on in lower case where it should, and a comma goes from a word that can't end a clause.
+/// Capitals and punctuation after cleanup. The pronoun "i" and a plain lower-case word after
+/// a sentence end take a capital. A period goes where a speaker only paused, after a word that
+/// leaves its sentence unfinished ("I'll take the. Red one.") or around a one-word sentence
+/// ("a patch. Release. That is"). The next word goes on in lower case where it should. A comma
+/// goes from a word that can't end a clause.
 /// Each word stays one word, and only a letter's case and the marks at its end change. With it
 /// on, it decides every comma a removed hesitation leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,16 +351,16 @@ impl Punctuation {
         punctuation::punctuate(words, self.wide, &[])
     }
 
-    /// `edits` of `words`, after a text whose last word is `before`, with the words they keep
-    /// fixed. `before` stays as it is, and the words `special` marks, which belong to special
-    /// words, keep their case.
+    /// Fixes the words that `edits` keep. The text before them stays as it is and special
+    /// words keep their case.
     pub(crate) fn fix(
         &self,
         words: &[&str],
         edits: &mut [Edit],
-        before: Option<&str>,
+        context: &Context,
         special: &[bool],
     ) {
+        let before = context.last();
         let kept: Vec<(usize, String)> = (words.iter().zip(edits.iter()).enumerate())
             .filter_map(|(i, (word, edit))| match edit {
                 Edit::Keep => Some((i, word.to_string())),
@@ -370,7 +371,12 @@ impl Punctuation {
         let list: Vec<&str> = (before.into_iter())
             .chain(kept.iter().map(|(_, text)| text.as_str()))
             .collect();
-        let holds: Vec<Hold> = (before.map(|_| Hold::All).into_iter())
+        let prior = if context.carried {
+            Hold::Pending
+        } else {
+            Hold::All
+        };
+        let holds: Vec<Hold> = (before.map(|_| prior).into_iter())
             .chain(kept.iter().map(|&(i, _)| match special.get(i) {
                 Some(true) => Hold::Case,
                 _ => Hold::Free,

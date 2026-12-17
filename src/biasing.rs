@@ -982,7 +982,7 @@ impl Compiled {
         };
         if let Some(punctuation) = &self.punctuation {
             let special = protected.words(context.tail(), texts);
-            punctuation.fix(texts, &mut edits, context.last(), &special);
+            punctuation.fix(texts, &mut edits, context, &special);
         }
         edits
     }
@@ -1232,6 +1232,23 @@ pub(crate) mod tests {
         );
         let settled = Context::after("I'll take the.");
         assert_eq!(text(&settled, "Red one."), "Red one.");
+    }
+
+    #[test]
+    fn punctuation_follows_a_settled_period_but_waits_for_a_pause() {
+        let mut words = special(&["rustfmt"]);
+        words.set_punctuation(Punctuation::for_language("en"));
+        let (list, _) = Compiled::new(&words, &tokenizer());
+        let fix = |context: Context, text: &str| {
+            let parts: Vec<_> = text.split_whitespace().collect();
+            Fillers::text(&parts, &list.edits(&context, &parts, false))
+        };
+        let previous = "The build is done.";
+        let pending = Context::after_carried(previous, "");
+        assert_eq!(fix(pending, "we can ship"), "we can ship");
+        assert_eq!(fix(Context::after(previous), "rustfmt ran"), "rustfmt ran");
+        let settled = Context::after_carried("Done.", previous);
+        assert_eq!(fix(settled, "we can ship"), "We can ship");
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! flags, as the cleanup's own are built. Each word stays one word, and only a letter's case
 //! and the marks at its end change.
 //!
-//! - The pronoun "i" and its contractions take a capital.
+//! - The pronoun "i", its contractions, and a plain lower-case word after a sentence end take
+//!   a capital.
 //! - A period goes where a speaker only paused, after a word that leaves its sentence unfinished
 //!   ("I'll take the. Red one."), before a one-word sentence of a content word ("a patch.
 //!   Release."), before "than", and before a short fragment with no subject or verb ("We should
@@ -18,6 +19,7 @@ use std::sync::OnceLock;
 
 use super::rules;
 use super::units::{self, Input, Network};
+use crate::fillers::{self, Protected};
 
 /// Words after which a sentence isn't finished.
 const DANGLING: &str = "a an the and or but because if although whereas whether my our your their
@@ -68,8 +70,9 @@ const ABBREVIATIONS: &str = "mr mrs ms dr st jr sr prof vs";
 /// Words ending in "ing" that aren't progressives.
 const NOT_PROGRESSIVE: &str = "thing something anything nothing everything morning evening during";
 
-const FLAGS: [&str; 24] = [
+const FLAGS: [&str; 25] = [
     "end",
+    "capital_end",
     "comma",
     "cap",
     "dangling",
@@ -165,9 +168,10 @@ pub(crate) enum Hold {
     Free,
     /// Its letters' case stays, as a special word's does.
     Case,
-    /// Nothing about it changes, and no decision about it reaches the next word, as with text
-    /// that already settled.
+    /// It has settled. Its sentence end still gives the next word a capital.
     All,
+    /// Only the pause decision can change its mark or give the next word a capital.
+    Pending,
 }
 
 /// Flags that say what may change, beside the flags of the words.
@@ -199,8 +203,16 @@ fn flags(network: &Network, words: &[&str], holds: &[Hold]) -> Vec<Vec<f32>> {
             || units::has_class("clause_verb", &a)
             || progressive;
         let abbreviation = has(ABBREVIATIONS, &a);
+        let hold = holds.get(i).copied().unwrap_or_default();
+        // A period on an initial, a dotted abbreviation, or an ellipsis needn't end a
+        // sentence. Leave the next word's case alone there and after quoted speech.
+        let capital_end = w.ends_with(['?', '!'])
+            || (length > 1
+                && !abbreviation
+                && w.strip_suffix('.').is_some_and(|s| !s.contains('.')));
         let on = [
             tail.ends_with(['.', '?', '!']) && !abbreviation,
+            capital_end && hold != Hold::Pending,
             tail.ends_with([',', ';', ':']),
             core.chars().next().is_some_and(char::is_uppercase) && !allcaps,
             dangling,
@@ -231,8 +243,10 @@ fn flags(network: &Network, words: &[&str], holds: &[Hold]) -> Vec<Vec<f32>> {
             clause_word,
             length > 1 && !clause_word && !answer,
         ];
-        let hold = holds.get(i).copied().unwrap_or_default();
-        let held = [hold == Hold::All, hold != Hold::Free];
+        let held = [
+            matches!(hold, Hold::All | Hold::Pending),
+            hold != Hold::Free,
+        ];
         for (name, on) in FLAGS.iter().zip(on).chain(HOLDS.iter().zip(held)) {
             if on {
                 z[i][network.feature(name)] = 1.0;
@@ -242,8 +256,8 @@ fn flags(network: &Network, words: &[&str], holds: &[Hold]) -> Vec<Vec<f32>> {
     z
 }
 
-/// The network with the drops `enabled` on, and the features of its four decisions.
-fn build(enabled: &[&str]) -> (Network, [usize; 4]) {
+/// The network with the drops `enabled` on, and the features of its decisions.
+fn build(enabled: &[&str]) -> (Network, [usize; 5]) {
     let base: Vec<(&str, i32)> = FLAGS.iter().chain(&HOLDS).map(|&f| (f, 0)).collect();
     let mut s = Network::with_base(&base);
     let on: Vec<&str> = DROPS.into_iter().filter(|u| enabled.contains(u)).collect();
@@ -451,15 +465,24 @@ fn build(enabled: &[&str]) -> (Network, [usize; 4]) {
         (-1, "frozen"),
     ];
     s.unit(&mut d, "lower", "", &[(0, "cap")], &any, &block, Some(-1.0));
+    s.unit(
+        &mut d,
+        "upper",
+        "",
+        &[(-1, "capital_end")],
+        &[],
+        &[(-1, "drop_end"), (0, "keeps_case")],
+        None,
+    );
     s.close(d);
-    let outputs = ["drop_end", "lower", "drop_comma", "upper_i"].map(|n| s.feature(n));
+    let outputs = ["drop_end", "lower", "drop_comma", "upper_i", "upper"].map(|n| s.feature(n));
     (s, outputs)
 }
 
 /// The network of the default setting, or of the wider one.
-fn network(wide: bool) -> &'static (Network, [usize; 4]) {
-    static DEFAULT_NETWORK: OnceLock<(Network, [usize; 4])> = OnceLock::new();
-    static WIDE_NETWORK: OnceLock<(Network, [usize; 4])> = OnceLock::new();
+fn network(wide: bool) -> &'static (Network, [usize; 5]) {
+    static DEFAULT_NETWORK: OnceLock<(Network, [usize; 5])> = OnceLock::new();
+    static WIDE_NETWORK: OnceLock<(Network, [usize; 5])> = OnceLock::new();
     if wide {
         WIDE_NETWORK.get_or_init(|| build(&WIDE))
     } else {
@@ -467,13 +490,19 @@ fn network(wide: bool) -> &'static (Network, [usize; 4]) {
     }
 }
 
-/// `word` with what each of `drop_end`, `lower`, `drop_comma` and `upper_i` asks done.
-fn apply(word: &str, [drop_end, lower, drop_comma, upper_i]: [bool; 4]) -> String {
+/// Applies the network's case and punctuation decisions to one word.
+fn apply(word: &str, [drop_end, lower, drop_comma, upper_i, upper]: [bool; 5]) -> String {
     let mut word = word.to_string();
     if upper_i && let Some(capital) = first_person(&word) {
         word = capital;
     }
-    if lower && let Some((at, c)) = word.char_indices().find(|&(_, c)| is_word_char(c)) {
+    if upper && let Some(capital) = fillers::with_capital(&word, &Protected::default()) {
+        word = capital;
+    }
+    if lower
+        && !upper
+        && let Some((at, c)) = word.char_indices().find(|&(_, c)| is_word_char(c))
+    {
         word = format!(
             "{}{}{}",
             &word[..at],
@@ -583,6 +612,36 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_end_that_stays_gives_the_next_word_a_capital() {
+        for wide in [false, true] {
+            for (text, want) in [
+                (
+                    "The build is done. we can ship it today.",
+                    "The build is done. We can ship it today.",
+                ),
+                (
+                    "Sentence boundaries. so for example",
+                    "Sentence boundaries. So for example",
+                ),
+                ("Ready? let's go! it's time.", "Ready? Let's go! It's time."),
+                ("I'll take the. red one.", "I'll take the red one."),
+                (
+                    "Call Dr. smith at 4 p.m. today.",
+                    "Call Dr. smith at 4 p.m. today.",
+                ),
+                ("Wait... maybe later.", "Wait... maybe later."),
+                (
+                    "It works. iOS stays. src/lib.rs too.",
+                    "It works. iOS stays. src/lib.rs too.",
+                ),
+            ] {
+                let words: Vec<_> = text.split_whitespace().collect();
+                assert_eq!(punctuate(&words, wide, &[]).join(" "), want, "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn held_words_keep_what_they_hold() {
         use Hold::{All, Case, Free};
         for wide in [false, true] {
@@ -596,7 +655,7 @@ mod tests {
                 "I'll call the Ada team."
             );
             assert_eq!(fix("the. i said", &[Free, Case]), "the i said");
-            // Nothing about a frozen word changes or reaches the next word.
+            // A settled period stays, even before a one-word sentence.
             let own = if wide {
                 "Release that is"
             } else {

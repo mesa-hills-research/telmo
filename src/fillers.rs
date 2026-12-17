@@ -103,6 +103,8 @@ pub(crate) enum Edit {
 pub(crate) struct Context {
     /// Its last word, with its punctuation.
     last: Option<String>,
+    /// The last word came from the previous utterance. Its sentence end may still change.
+    pub(crate) carried: bool,
     /// Whether a quote of each kind, double and single, is open at its end.
     open: [bool; 2],
     /// Its last words, without their punctuation, as many as a spelling can go on from.
@@ -132,6 +134,7 @@ impl Context {
     /// closed can't keep the rest of the stream's fillers.
     pub fn after_carried(carried: &str, text: &str) -> Context {
         let mut context = Context::after(carried);
+        context.carried = context.last.is_some();
         context.open = [false; 2];
         context.extend(text);
         context
@@ -153,6 +156,7 @@ impl Context {
                 .saturating_sub(SpecialWords::MAX_PARTS - 1);
             context.tail.drain(..keep);
             context.last = Some(word.to_string());
+            context.carried = false;
         }
     }
 }
