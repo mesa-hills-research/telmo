@@ -142,6 +142,23 @@ fn has(list: &str, word: &str) -> bool {
     list.split_whitespace().any(|w| w == word)
 }
 
+/// Whether a mark that stays on `word` gives the next word a capital. A period on
+/// an initial, a dotted abbreviation, or an ellipsis can fall inside a sentence.
+/// A quote can end with a question before the sentence ends.
+pub(crate) fn capital_after(word: &str) -> bool {
+    if word.ends_with(['?', '!']) {
+        return true;
+    }
+    let Some(stem) = word.strip_suffix('.') else {
+        return false;
+    };
+    let core = rules::norm(stem);
+    core.chars().count() > 1
+        && !stem.contains('.')
+        && !has(ABBREVIATIONS, &core)
+        && !has("etc inc approx", &core)
+}
+
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -204,15 +221,9 @@ fn flags(network: &Network, words: &[&str], holds: &[Hold]) -> Vec<Vec<f32>> {
             || progressive;
         let abbreviation = has(ABBREVIATIONS, &a);
         let hold = holds.get(i).copied().unwrap_or_default();
-        // A period on an initial, a dotted abbreviation, or an ellipsis needn't end a
-        // sentence. Leave the next word's case alone there and after quoted speech.
-        let capital_end = w.ends_with(['?', '!'])
-            || (length > 1
-                && !abbreviation
-                && w.strip_suffix('.').is_some_and(|s| !s.contains('.')));
         let on = [
             tail.ends_with(['.', '?', '!']) && !abbreviation,
-            capital_end && hold != Hold::Pending,
+            capital_after(w) && hold != Hold::Pending,
             tail.ends_with([',', ';', ':']),
             core.chars().next().is_some_and(char::is_uppercase) && !allcaps,
             dangling,
@@ -630,6 +641,17 @@ mod tests {
                     "Call Dr. smith at 4 p.m. today.",
                 ),
                 ("Wait... maybe later.", "Wait... maybe later."),
+                (
+                    "Files, folders, etc. and more.",
+                    "Files, folders, etc. and more.",
+                ),
+                ("Example Inc. and its tools.", "Example Inc. and its tools."),
+                (
+                    "Give it approx. ten minutes.",
+                    "Give it approx. ten minutes.",
+                ),
+                ("It works. --force stays.", "It works. --force stays."),
+                ("It works. .gitignore stays.", "It works. .gitignore stays."),
                 (
                     "It works. iOS stays. src/lib.rs too.",
                     "It works. iOS stays. src/lib.rs too.",

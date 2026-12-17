@@ -681,7 +681,7 @@ fn is_plain_lower(word: &str) -> bool {
 /// spelling's first word, its punctuation kept around them ("hello," gives "Hello,").
 pub(crate) fn with_capital(word: &str, protected: &Protected) -> Option<String> {
     let (lead, core, trail) = split(word);
-    (is_plain_lower(core) && !protected.keeps_case(core))
+    (is_plain_lower(core) && !protected.keeps_case(core) && !crate::symbols::is_code_word(word))
         .then(|| format!("{lead}{}{trail}", capitalized(core)))
 }
 
