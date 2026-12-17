@@ -131,8 +131,12 @@ where the pause was. [Streaming](streaming.md) says how the pause is decided.
 Without a tagger, words settle as the stream goes. The guards and the punctuation rules look up to
 three words ahead, so a word can settle before the words that would change their decision come,
 and a list whose third item comes later than that loses its first item.
-A period that settled gives the next word a capital. At a pause the stream decides the mark
-and the next word's case together when speech resumes.
+
+A settled period gives the next word a capital. At a pause the stream decides the mark and the
+next word's case together when speech resumes. When the rules drop an utterance's final period,
+the next utterance starts in lower case for common function words and sentence adverbs
+("choose the. Actually useful part" becomes "choose the actually useful part"). The pronoun
+"I" and special words keep their case.
 
 ## The pack
 
