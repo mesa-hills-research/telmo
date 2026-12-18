@@ -91,10 +91,15 @@ cleanup. The pronoun "i" takes a capital. A plain lower-case word takes one afte
 case alone after initials, common titles, dotted abbreviations, and ellipses. If a pause leaves
 an extra period, the next word can get an extra capital too.
 
-A period can go after a word that leaves the sentence unfinished ("I'll take the. red one.").
-If the next word starts with a capital, that capital must go with the period. Only common
-function words and sentence adverbs qualify. A name or "I" keeps both. The rules also keep
-the period when a short verb phrase can end the sentence ("We could. Then again, maybe not.").
+A period after an article or possessive goes when the next word comes. "I'll take the. Red one."
+becomes "I'll take the red one." The pronoun "I", special words, acronyms, and mixed-case words
+keep their spelling. Across a pause the model can give the next word's case from hearing it in
+context. Otherwise the rules lowercase familiar words and leave other capitals alone
+("the. Linux kernel" becomes "the Linux kernel").
+
+After other words that often leave a sentence unfinished, the period and the next capital go
+together. Only common function words and sentence adverbs qualify. The rules keep the period
+when a short verb phrase can end the sentence ("We could. Then again, maybe not.").
 
 The rules can also join a one-word sentence or a short fragment without a verb, or drop a period
 before "than". A comma goes from a word that can't end a clause when a removed hesitation left
@@ -135,9 +140,8 @@ three words ahead, so a word can settle before the words that would change their
 and a list whose third item comes later than that loses its first item.
 
 A settled period gives the next word a capital. At a pause an utterance's final period stays
-tentative until the next word settles. The same rules then decide the period and capital together
-("choose the. Actually useful part" becomes "choose the actually useful part"). The period stays
-if the recording ends first.
+tentative until the next word settles. A continuation heard across a pause can join a sentence
+even where the words alone would keep the period. The period stays if the recording ends first.
 
 ## The pack
 

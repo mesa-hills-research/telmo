@@ -437,11 +437,15 @@ impl UtteranceStream {
         // A later pass can hear "Done. We" after "Done" settled without a mark.
         // Keep the new mark with the capital, both for agreement and for display.
         // The first word still has its own spelling and frames for repeat detection.
+        let after_article = late_end.is_some_and(|id| tokenizer.decode(&[id]) == ".")
+            && self.words.as_ref().is_some_and(|w| w.punctuation.is_some())
+            && settled_context.last().is_some_and(disfluency::determiner);
         let late_end = late_end.filter(|_| {
-            words.first().is_some_and(|w| {
-                let first = tokenizer.decode(&word_ids(&hyp, w));
-                fillers::split(&first).1.starts_with(char::is_uppercase)
-            })
+            !after_article
+                && words.first().is_some_and(|w| {
+                    let first = tokenizer.decode(&word_ids(&hyp, w));
+                    fillers::split(&first).1.starts_with(char::is_uppercase)
+                })
         });
         let output_ids = |range: Range<usize>| {
             let mark = late_end.filter(|_| range.start == 0 && !range.is_empty());
@@ -563,13 +567,17 @@ impl UtteranceStream {
         let mut tentative = tokenizer.decode_raw(&tentative_ids);
         // A later pass can change "Done. We" to "Done, we" after the period has settled.
         // Keep the capital heard with the period even if the first word changes.
-        if self.capitalize_next {
+        if self.capitalize_next || after_article {
             let text = if settled.is_empty() {
                 &mut tentative
             } else {
                 &mut settled
             };
-            *text = capitalized(text, self.words.as_deref());
+            *text = if after_article {
+                after_determiner(text, None, self.words.as_deref())
+            } else {
+                capitalized(text, self.words.as_deref())
+            };
         }
         if !settled.is_empty() {
             self.capitalize_next = settled
@@ -1309,8 +1317,8 @@ fn resolve_pause(
             punctuate,
         }) = held.take()
     {
-        // Wait for the next word before joining an unfinished sentence. A name, for
-        // example, must keep both its capital and the stop before it.
+        // The punctuation rules wait for the next word. A continuation heard across
+        // the pause can still join a sentence that could have ended here.
         let mut tail = previous.split_whitespace().rev();
         if punctuate
             && restart.is_none()
@@ -1319,7 +1327,13 @@ fn resolve_pause(
             && let Some(join) =
                 disfluency::join_dangle(tail.next(), last, Some(next), starts_special(&next))
         {
-            if !join {
+            let text = if disfluency::determiner(last) {
+                after_determiner(&settled, pause, words)
+            } else if join {
+                lowercased(&settled, words)
+            } else if let Some(p) = pause.filter(|p| !p.sentence_end) {
+                with_case_of(&settled, &p.first_words, words)
+            } else {
                 return resolve_held(
                     (utterance, mark),
                     previous,
@@ -1328,12 +1342,12 @@ fn resolve_pause(
                     false,
                     words,
                 );
-            }
+            };
             events.push(Event::Tentative {
                 utterance,
                 text: String::new(),
             });
-            return (events, lowercased(&settled, words));
+            return (events, text);
         }
         let goes_on = match (&restart, pause) {
             (Some(_), _) => Some(true),
@@ -1514,6 +1528,33 @@ const FIRST_WORDS: usize = disfluency::RESTART_HEAD;
 /// are passed over, since filler removal may have left them out of `text`. The word keeps its
 /// case if `heard` spells it otherwise, or it's "I" or a special word that keeps its case.
 fn with_case_of(text: &str, heard: &[String], words: Option<&Compiled>) -> String {
+    matched_case(text, heard, words).unwrap_or_else(|| text.to_string())
+}
+
+/// Uses the spelling heard in context before guessing whether a capital marks a name.
+fn after_determiner(text: &str, pause: Option<&Pause>, words: Option<&Compiled>) -> String {
+    use disfluency::AfterDeterminer;
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let protected = words.is_some_and(|w| {
+        w.protected
+            .keeps_case(&fillers::split(first).1.to_lowercase())
+    });
+    let case = disfluency::after_determiner(first, protected);
+    if case == AfterDeterminer::Protected {
+        return text.to_string();
+    }
+    if let Some(spelling) = pause.and_then(|p| matched_case(text, &p.first_words, words)) {
+        return spelling;
+    }
+    if case == AfterDeterminer::Familiar {
+        lowercased(text, words)
+    } else {
+        text.to_string()
+    }
+}
+
+/// Returns `None` only if the word wasn't heard, not if the spelling already agrees.
+fn matched_case(text: &str, heard: &[String], words: Option<&Compiled>) -> Option<String> {
     let start = text.len() - text.trim_start().len();
     let rest = &text[start..];
     let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
@@ -1522,18 +1563,20 @@ fn with_case_of(text: &str, heard: &[String], words: Option<&Compiled>) -> Strin
     let same = (heard.iter())
         .map(|w| fillers::split(w).1)
         .find(|w| w.to_lowercase() == lower || !fillers::is_hesitation(w, None));
-    let Some(same) = same.filter(|w| w.to_lowercase() == lower) else {
-        return text.to_string();
-    };
+    let same = same.filter(|w| w.to_lowercase() == lower)?;
     if core.is_empty()
         || core == same
         || lower == "i"
         || lower.starts_with("i'")
         || words.is_some_and(|w| w.protected.keeps_case(&lower))
     {
-        return text.to_string();
+        return Some(text.to_string());
     }
-    format!("{}{before}{same}{after}{}", &text[..start], &rest[end..])
+    Some(format!(
+        "{}{before}{same}{after}{}",
+        &text[..start],
+        &rest[end..]
+    ))
 }
 
 /// The last words of an utterance's settled `text`, as many as filler removal goes on from.
@@ -3159,8 +3202,9 @@ mod tests {
     }
 
     #[test]
-    fn a_late_stop_survives_a_change_from_a_continuation_to_a_name() {
+    fn a_late_period_after_an_article_goes_before_a_name() {
         let mut words = SpecialWords::new();
+        words.add("New York").unwrap();
         words.set_punctuation(disfluency::Punctuation::for_language("en"));
         let (mut s, tok) = stream_with(&words, 50);
         let mut pass = |tokens: &[(u32, usize)], mode| {
@@ -3172,15 +3216,16 @@ mod tests {
         pass(first, PassMode::Tentative);
         let early = pass(first, PassMode::Tentative);
         let last = pass(&[(6, 0), (60, 1), (42, 40), (43, 42)], PassMode::Final);
-        assert_eq!(early.settled + &last.settled, " the. New York");
+        assert_eq!(early.settled + &last.settled, " the New York");
     }
 
     #[test]
     fn a_dangling_stop_waits_for_the_next_utterances_case() {
         let mut words = SpecialWords::new();
         words.set_punctuation(disfluency::Punctuation::for_language("en"));
-        let (mut s, tok) = stream_with(&words, 50);
-        let heard = window(&s, &[(6, 0), (60, 1)]);
+        let tok = word_tokenizer(&["to."]);
+        let mut s = stream_for(&words, &tok, 50);
+        let heard = window(&s, &[(1, 0)]);
         let mut out = s.settle(&tok, heard, &PassConfig::default(), PassMode::Final);
         let mut held = Boundary::take(3, &mut out.settled, s.words.as_deref());
         let (events, next) = resolve_pause(
@@ -3200,6 +3245,78 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_after_an_article_prefers_the_spelling_heard_in_context() {
+        let mut words = list(false, false, &["Blue"]);
+        words.punctuation = disfluency::Punctuation::for_language("en");
+        for (previous, next, heard, want) in [
+            ("the.", " Red one", "", " red one"),
+            ("the.", " Latest changes", "", " latest changes"),
+            ("a.", " Faster build", "", " faster build"),
+            ("my.", " Home folder", "", " home folder"),
+            ("the.", " Linux kernel", "", " Linux kernel"),
+            ("the.", " GitHub repo", "github", " GitHub repo"),
+            ("the.", " GPU test", "gpu", " GPU test"),
+            ("the.", " I key", "i", " I key"),
+            ("the.", " I’m here", "i’m", " I’m here"),
+            ("our.", " Blue tool", "blue", " Blue tool"),
+            ("the.", " Blue tool", "", " Blue tool"),
+            ("the.", " Red team", "Red", " Red team"),
+            ("the.", " Unfamiliar word", "unfamiliar", " unfamiliar word"),
+            ("the.", " linux kernel", "Linux", " Linux kernel"),
+            ("the.", " Home folder", "other", " home folder"),
+        ] {
+            let pause = (!heard.is_empty()).then(|| Pause {
+                sentence_end: false,
+                first_words: vec![heard.into()],
+            });
+            let mut held = Boundary::take(3, &mut previous.to_string(), Some(&words));
+            let (events, next) = resolve_pause(
+                previous,
+                &mut held,
+                pause.as_ref(),
+                true,
+                next.into(),
+                Some(&words),
+            );
+            assert!(
+                !events.iter().any(|e| matches!(e, Event::Settled { .. })),
+                "{previous}{next}"
+            );
+            assert_eq!(next, want, "{previous}{next}");
+        }
+    }
+
+    #[test]
+    fn the_model_can_hear_a_continuation_across_a_possible_sentence_end() {
+        let mut words = list(false, false, &["Luma"]);
+        words.punctuation = disfluency::Punctuation::for_language("en");
+        for (previous, next, heard, want) in [
+            ("We could.", " Easily win", "easily", " easily win"),
+            ("but.", " I think", "i", " I think"),
+            ("because.", " Luma works", "luma", " Luma works"),
+        ] {
+            let pause = Pause {
+                sentence_end: false,
+                first_words: vec![heard.into()],
+            };
+            let mut held = Boundary::take(3, &mut previous.to_string(), Some(&words));
+            let (events, next) = resolve_pause(
+                previous,
+                &mut held,
+                Some(&pause),
+                true,
+                next.into(),
+                Some(&words),
+            );
+            assert!(
+                !events.iter().any(|e| matches!(e, Event::Settled { .. })),
+                "{previous}{next}"
+            );
+            assert_eq!(next, want, "{previous}{next}");
+        }
+    }
+
+    #[test]
     fn a_pause_can_end_a_short_verb_phrase() {
         let mut words = list(false, false, &[]);
         words.punctuation = disfluency::Punctuation::for_language("en");
@@ -3214,17 +3331,19 @@ mod tests {
             ("If you like.", " We can wait", "If you like. We can wait"),
             ("It has to be.", " It works", "It has to be. It works"),
         ] {
-            for sentence_end in [true, false] {
-                let pause = Pause {
-                    sentence_end,
+            for pause in [
+                None,
+                Some(Pause {
+                    sentence_end: true,
                     first_words: Vec::new(),
-                };
+                }),
+            ] {
                 let mut text = previous.to_string();
                 let mut held = Boundary::take(3, &mut text, Some(&words));
                 let (events, next) = resolve_pause(
                     previous,
                     &mut held,
-                    Some(&pause),
+                    pause.as_ref(),
                     true,
                     next.into(),
                     Some(&words),

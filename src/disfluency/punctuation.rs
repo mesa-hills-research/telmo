@@ -5,7 +5,7 @@
 //! - The pronoun "i", its contractions, and a plain lower-case word after a sentence end take
 //!   a capital.
 //! - A period goes where a speaker only paused, after a word that leaves its sentence unfinished
-//!   ("I'll take the. red one."), before a one-word sentence of a content word ("a patch.
+//!   ("I'll take the. Red one."), before a one-word sentence of a content word ("a patch.
 //!   Release."), before "than", and before a short fragment with no subject or verb ("We should
 //!   check. The report."). "so" keeps its period where it ends a sentence of its own ("I think
 //!   so."). The word after a period that goes takes lower case where the sentence goes on.
@@ -21,8 +21,10 @@ use super::rules;
 use super::units::{self, Input, Network};
 use crate::fillers::{self, Protected};
 
-/// Words after which a sentence isn't finished.
-const DANGLING: &str = "a an the and or but because if although whereas whether my our your their
+/// Articles and possessives that always need a word after them.
+const DETERMINERS: &str = "a an the my our your their its";
+/// Other words after which a sentence may be unfinished.
+const DANGLING: &str = "and or but because if although whereas whether
 it's that's there's what's let's i'm we're they're you're he's she's i've we've they've you've
 i'll we'll they'll you'll it'll i'd we'd you'd they'd he'd she'd it'd i we they he she can could
 would will should might may must shall be just like very so to of for with into from than as";
@@ -127,6 +129,43 @@ fn has(list: &str, word: &str) -> bool {
     list.split_whitespace().any(|w| w == word)
 }
 
+/// Whether a word needs a noun phrase after it, even when followed by a name.
+pub(crate) fn determiner(word: &str) -> bool {
+    has(DETERMINERS, &rules::norm(word))
+}
+
+/// How to spell the first word after a paused article or possessive.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AfterDeterminer {
+    Protected,
+    Familiar,
+    Unknown,
+}
+
+pub(crate) fn after_determiner(next: &str, protected: bool) -> AfterDeterminer {
+    let core = fillers::split(next).1;
+    let lower = core.to_lowercase().replace('’', "'");
+    if protected
+        || core.is_empty()
+        || lower == "i"
+        || lower.starts_with("i'")
+        || core.chars().skip(1).any(char::is_uppercase)
+    {
+        return AfterDeterminer::Protected;
+    }
+    // The cleanup's short English words, common grammatical words, and modifiers.
+    if !matches!(lower.as_str(), "may" | "will")
+        && (has(rules::WORDS, &lower)
+            || has("latest faster", &lower)
+            || units::has_class("func", &lower)
+            || units::has_class("sent_adverb", &lower))
+    {
+        AfterDeterminer::Familiar
+    } else {
+        AfterDeterminer::Unknown
+    }
+}
+
 /// Decides whether to join after a word that usually leaves a sentence unfinished.
 /// Returns `None` for other endings. A capital and the period before it go together.
 pub(crate) fn join_dangle(
@@ -137,7 +176,13 @@ pub(crate) fn join_dangle(
 ) -> Option<bool> {
     let stem = word.strip_suffix('.')?;
     let last = rules::norm(stem);
-    if stem.ends_with('.') || word == "A." || !has(DANGLING, &last) {
+    if stem.ends_with('.') || word == "A." {
+        return None;
+    }
+    if has(DETERMINERS, &last) {
+        return Some(next.is_some());
+    }
+    if !has(DANGLING, &last) {
         return None;
     }
     let Some(next) = next else { return Some(false) };
@@ -226,6 +271,7 @@ fn flags(network: &Network, words: &[&str], holds: &[Hold]) -> Vec<Vec<f32>> {
     let n = words.len();
     let width = network.layers.iter().map(Vec::len).sum::<usize>();
     let mut z = vec![vec![0f32; network.look.len() - width]; n];
+    let mut lower_allowed = true;
     for (i, &w) in words.iter().enumerate() {
         let a = rules::norm(w);
         let length = a.chars().count();
@@ -238,7 +284,8 @@ fn flags(network: &Network, words: &[&str], holds: &[Hold]) -> Vec<Vec<f32>> {
         let answer = units::has_class("not_clause", &a)
             || has(units::NUMBER_WORDS, &a)
             || has(MORE_ANSWERS, &a);
-        let dangling = has(DANGLING, &a);
+        let determiner = has(DETERMINERS, &a);
+        let dangling = determiner || has(DANGLING, &a);
         let progressive = a.ends_with("ing") && length > 5;
         let clause_word = has(AUX, &a)
             || has(VERB_OBJ, &a)
@@ -259,7 +306,7 @@ fn flags(network: &Network, words: &[&str], holds: &[Hold]) -> Vec<Vec<f32>> {
             tail.ends_with(['.', '?', '!']) && !abbreviation,
             capital_after(w) && hold != Hold::Pending,
             tail.ends_with([',', ';', ':']),
-            core.chars().next().is_some_and(char::is_uppercase) && !allcaps,
+            lower_allowed && core.chars().next().is_some_and(char::is_uppercase) && !allcaps,
             dangling,
             has(NEVER_END, &a),
             answer,
@@ -285,6 +332,12 @@ fn flags(network: &Network, words: &[&str], holds: &[Hold]) -> Vec<Vec<f32>> {
             clause_word,
             length > 1 && !clause_word && !answer,
         ];
+        lower_allowed = !(determiner
+            && w.ends_with('.')
+            && words.get(i + 1).is_some_and(|next| {
+                let protected = holds.get(i + 1).is_some_and(|h| *h != Hold::Free);
+                after_determiner(next, protected) != AfterDeterminer::Familiar
+            }));
         let held = [
             keep_period || matches!(hold, Hold::All | Hold::Pending),
             hold != Hold::Free,
@@ -602,7 +655,7 @@ mod tests {
             ("the plan to. finish it.", "the plan to finish it."),
             ("we need, a way", "we need, a way"),
             ("and, I think", "and I think"),
-            ("I'll take the. Red one.", "I'll take the. Red one."),
+            ("I'll take the. Red one.", "I'll take the red one."),
             (
                 "It works. On Friday we meet.",
                 "It works. On Friday we meet.",
@@ -640,6 +693,28 @@ mod tests {
             for (text, want) in cases {
                 let words: Vec<&str> = text.split_whitespace().collect();
                 assert_eq!(punctuate(&words, is_wide, &[]).join(" "), *want, "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_period_after_an_article_or_possessive_goes_even_before_a_name() {
+        for wide in [false, true] {
+            for (text, want) in [
+                ("I'll take the. Red one.", "I'll take the red one."),
+                ("Check the. Latest changes.", "Check the latest changes."),
+                ("Try a. Faster build.", "Try a faster build."),
+                ("Use my. Home folder.", "Use my home folder."),
+                ("Use the. Linux kernel.", "Use the Linux kernel."),
+                ("Try the. GitHub repo.", "Try the GitHub repo."),
+                ("Try an. iOS build.", "Try an iOS build."),
+                ("Test our. GPU now.", "Test our GPU now."),
+                ("Write the. I here.", "Write the I here."),
+                ("Type the. I'm here.", "Type the I'm here."),
+                ("Run their. CustomTool.", "Run their CustomTool."),
+            ] {
+                let words: Vec<_> = text.split_whitespace().collect();
+                assert_eq!(punctuate(&words, wide, &[]).join(" "), want);
             }
         }
     }
@@ -728,12 +803,12 @@ mod tests {
                 let words: Vec<&str> = text.split(' ').collect();
                 punctuate(&words, wide, holds).join(" ")
             };
-            // A special word keeps its case and the period before it.
+            // The period after an article goes even before a protected word.
             assert_eq!(
                 fix("I'll call the. Ada team.", &[Free, Free, Free, Case]),
-                "I'll call the. Ada team."
+                "I'll call the Ada team."
             );
-            assert_eq!(fix("the. i said", &[Free, Case]), "the. i said");
+            assert_eq!(fix("the. i said", &[Free, Case]), "the i said");
             assert_eq!(fix("to. The Hague", &[Free, Case, Case]), "to. The Hague");
             // A settled period stays, even before a one-word sentence.
             let own = if wide {

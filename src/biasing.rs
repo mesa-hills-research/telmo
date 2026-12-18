@@ -1217,11 +1217,11 @@ pub(crate) mod tests {
         let start = Context::default();
         assert_eq!(
             text(&start, "I'll call the. Ada team."),
-            "I'll call the. Ada team."
+            "I'll call the Ada team."
         );
         assert_eq!(
             text(&start, "We push to the. GitHub repo."),
-            "We push to the. GitHub repo."
+            "We push to the GitHub repo."
         );
         // A period that settled stays, so the next word keeps its capital.
         let settled = Context::after("we need a patch.");
