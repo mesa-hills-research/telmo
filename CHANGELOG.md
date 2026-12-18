@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.5.2
+
+- In a stream, a word keeps the capital heard with a settled sentence end. If one pass settles the
+  period in "Done. We" and a later pass hears "Done, we", the next word keeps its capital, even if
+  it changes to "they". The text used to read "Done. we". If "Done" settled without a mark and a
+  later pass hears "Done. We", the late period now settles with "We" instead of being lost. The
+  same holds for question and exclamation marks.
+- With the punctuation rules on, the period that ends an utterance and the capital on the next
+  utterance's first word are decided together, once that word settles. A period the rules drop no
+  longer leaves a plain capital behind it ("choose the actually useful part" instead of "choose
+  the Actually useful part"), and the period stays if the recording ends first.
+- The punctuation rules (`Punctuation::for_language("en")`) give a plain lower-case word a capital
+  after a sentence end they keep, so "It's done. we can ship." becomes "It's done. We can ship."
+  The next word keeps its case after an initial, a title such as "Dr.", an abbreviation such as
+  "etc.", or an ellipsis. Wherever Telmo adds a capital after a sentence end, with or without
+  cleanup, flags and dotfiles such as "--force" and ".gitignore" keep their case.
+- A period after a verb that can end a sentence on its own, such as "could", "must", "be", or
+  "like", stays before a capital. "We could. Then again, maybe not." keeps its period, where the
+  rules used to give "We could Then again". After "and", "to", and other words that often leave
+  a sentence unfinished, a period before a capital goes only when the next word is a common
+  function word or sentence adverb, and that word loses its capital with it. "We tried and. It's
+  fine." becomes "We tried and it's fine.", and "I talked to. Sarah replied." stays as it is.
+  This holds in one pass and across a pause, except that across a pause a continuation the model
+  hears still joins the sentence ("We could easily win").
+- A period after an article or possessive ("a", "the", "my", "their", and the like) goes when the
+  next word comes, in one pass or across a pause. Across a short pause, if the model heard the
+  same word in context, the word takes the case the model gave it there. Otherwise the rules lower
+  a plain capital, even on a name, so "the. Linux kernel" becomes "the linux kernel" unless
+  "Linux" is a special word. "I", special words, acronyms, mixed-case words, and single capitals
+  other than "A" keep their spelling ("the C compiler", "the GitHub repo").
+- `Tagger::hand_written()` keeps short words it doesn't know, such as "cpu", "app", "git", "ssh",
+  and the "C" in "C code". It used to delete them as cut-off fragments. It now treats an
+  unfamiliar short word as a fragment only with a sign that it was cut off, such as a trailing
+  hyphen ("the tra- model"), a repeat around it ("the th the"), or a next word that completes it
+  ("the des design"). A lone lower-case letter still goes, and so does a repeat ("the cpu cpu
+  temperature" loses one "cpu").
+
+[docs/disfluencies.md](docs/disfluencies.md#capitals-and-punctuation) has the punctuation rules.
+
 ## 0.5.1
 
 - `telmo record` records through [Capta](https://crates.io/crates/capta) instead of cpal, so
