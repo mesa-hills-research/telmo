@@ -6,22 +6,26 @@
 //! cargo run --release --example stream -- run MODEL SESSIONS.tsv [--realtime] [--threads N] [--interval S] [--factor F] [--margin S] [--context S] [--input-rate HZ] [--piece-ms MS] [--basic] [--out DIR] [--limit N] [--fillers | --disfluencies TAGGER]
 //! ```
 //!
-//! `sessions` joins consecutive utterances of a list (`id<TAB>wav<TAB>text`, 16 kHz WAVs, the
-//! same chapter for LibriSpeech ids) into recordings of about `--seconds`, with pauses of 0.8 to
-//! 2 s between them and quiet noise throughout. It writes the WAVs and `sessions.tsv`
-//! (`id<TAB>wav<TAB>reference<TAB>source wavs`).
+//! `sessions` reads lines of `id<TAB>wav<TAB>text` for 16 kHz WAV files. It joins consecutive
+//! utterances into recordings of about `--seconds` seconds. For LibriSpeech IDs it stays
+//! within one chapter. It inserts pauses of 0.8 to 2 s and adds quiet noise throughout. The
+//! output includes the WAV files and `sessions.tsv` (`id<TAB>wav<TAB>reference<TAB>source
+//! wavs`).
 //!
-//! `run` streams each recording through the model in pieces of `--piece-ms` (20 ms by default)
-//! at `--input-rate` (48 kHz by default, resampled from the file). With `--realtime` the pieces
-//! arrive at the pace of real audio and the stream runs on its own thread. Without it, a
-//! simulated clock advances with the audio and by the measured duration of each pass, which
-//! gives the same timing without waiting. It reports, over all utterances, the time from the
-//! onset of speech to the first tentative word, the time from the end of speech to the final
-//! text, how many tentative words were replaced before settling, the word error rate of the
-//! streamed text and of offline transcription of the same audio, and the CPU used. With
-//! `--fillers` the stream leaves out English fillers, and with `--disfluencies` a tagger's
-//! disfluencies, fillers included (`hand` for the hand-written tagger, or a pack's path), and it
-//! reports the tentative words that vanish when their utterance ends.
+//! `run` resamples each recording to `--input-rate` (48 kHz by default) and streams it in
+//! chunks of `--piece-ms` (20 ms by default). With `--realtime` the chunks arrive at playback
+//! speed and the stream runs on its own thread. Otherwise a simulated clock advances with the
+//! audio and by the measured duration of each pass. This reproduces the timing without
+//! waiting.
+//!
+//! The report covers all utterances. It gives the delay from speech onset to the first
+//! tentative word and from the end of speech to the final text. It also shows how many
+//! tentative words changed before settling, the streaming and offline word error rates for
+//! the same audio, and CPU usage.
+//!
+//! `--fillers` removes English fillers. `--disfluencies` removes disfluencies including
+//! fillers. Pass `hand` for the hand-written tagger or the path to a pack. The report counts
+//! tentative words that disappear at the end of an utterance.
 
 #[path = "../wer/basic.rs"]
 #[allow(dead_code)]
@@ -203,7 +207,8 @@ fn read_sessions(path: &Path) -> Result<Vec<Session>, String> {
 /// An event and when it came, in seconds of audio from the start.
 type Timed = (f64, Event);
 
-/// A replay's events, and its passes' count, total seconds and longest seconds.
+/// Events and pass statistics for a replay. The tuple gives the number of passes, total time,
+/// and longest pass duration in seconds.
 type Replay = (Vec<Timed>, (usize, f64, f64));
 
 /// One utterance's timing.
@@ -499,7 +504,6 @@ fn replay_simulated(
     let (mut passes, mut busy, mut longest) = (0, 0.0f64, 0.0f64);
     let min = config.min_interval.as_secs_f64();
     loop {
-        // Everything that arrived by now.
         while fed < audio.len()
             && (fed + piece.min(audio.len() - fed)) as f64 / rate as f64 <= clock + 1e-9
         {
@@ -550,8 +554,8 @@ fn replay_simulated(
     Ok((events, (passes, busy, longest)))
 }
 
-/// The settled text, each utterance's timing, the tentative words replaced before settling,
-/// and the settled words.
+/// Returns the settled transcript, per-utterance timings, the number of tentative words
+/// replaced before settling, and the number of words that settled.
 fn summarize(events: &[Timed]) -> (String, Vec<Utterance>, usize, usize) {
     let mut text = String::new();
     let mut utterances: Vec<Utterance> = Vec::new();
@@ -741,8 +745,8 @@ fn cpu_seconds() -> f64 {
     let Ok(stat) = std::fs::read_to_string("/proc/self/stat") else {
         return 0.0;
     };
-    // Fields after the command name, which is in parentheses. Of these, utime and stime are the
-    // 12th and 13th, in clock ticks of 1/100 s.
+    // After the parenthesized command name, fields 12 and 13 give utime and stime in clock
+    // ticks of 1/100 s.
     let rest = stat.rsplit_once(')').map_or("", |(_, r)| r);
     let f: Vec<&str> = rest.split_whitespace().collect();
     let ticks = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);

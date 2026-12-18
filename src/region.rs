@@ -1,6 +1,6 @@
-//! Memory that weights live in, either a heap allocation aligned to 64 bytes or a read-only
-//! mapping of a file. Views into a region keep it alive through an `Arc`, so a model's weights can
-//! point into one mapped pack without copying.
+//! Storage for weights. A region is either a 64-byte-aligned heap allocation or a read-only
+//! file mapping. Each view holds an `Arc` to keep the region alive, so a model can use
+//! weights from a single mapped pack without copying them.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::fs::File;
@@ -13,7 +13,7 @@ pub const ALIGN: usize = 64;
 
 enum Owner {
     Heap(Layout),
-    /// Held for its `Drop`, which unmaps the file.
+    /// Dropping the mapping unmaps the file.
     #[allow(dead_code)]
     Map(map::Mapping),
     Empty,
@@ -185,7 +185,7 @@ impl Bytes {
     }
 }
 
-/// An f32 vector held in shared bytes (a bias, a norm's weights, an embedding table).
+/// An f32 vector in shared storage (a bias, normalization weights, or an embedding table).
 #[derive(Clone)]
 pub struct Vector(Bytes);
 
@@ -225,9 +225,9 @@ impl std::fmt::Debug for Vector {
     }
 }
 
-/// Read-only file mappings. The two system calls are declared here, from the C library on
-/// Unix and kernel32 on Windows, which the standard library links already, so the crate needs no
-/// dependencies.
+/// Read-only file mappings. This module declares the system calls directly. The standard
+/// library already links the C library on Unix and kernel32 on Windows, so the crate needs no
+/// extra dependencies.
 mod map {
     use std::fs::File;
 
@@ -295,8 +295,8 @@ mod map {
             if ptr as isize == -1 {
                 return Err(std::io::Error::last_os_error());
             }
-            // Ask the system to start reading the file in, which helps a cold load. It is only
-            // advice, so a failure doesn't matter.
+            // Read-ahead helps with cold loads. The request is advisory, so failure is
+            // harmless.
             #[cfg(any(
                 target_os = "linux",
                 target_os = "android",

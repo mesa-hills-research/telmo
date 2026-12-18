@@ -1,30 +1,37 @@
-//! Streaming recognition of one utterance at a time, as audio arrives.
+//! Transcribes incoming audio one utterance at a time. Streaming is experimental. Its API and
+//! behaviour may change in any release. Accuracy is slightly below offline transcription of
+//! the same audio.
 //!
-//! Streaming is experimental. Its API and behaviour may change in any release, and its
-//! accuracy is a little below offline transcription of the same audio.
+//! Neither model was designed for streaming. Each pass recomputes part or all of the
+//! utterance and keeps the text after the settled words. Parakeet re-encodes the utterance so
+//! far and decodes it from scratch. Granite recomputes only the attention blocks that can
+//! still change. CTC decoding resumes at the last settled frame.
 //!
-//! Neither model is built for streaming, so each pass recomputes part of the utterance and keeps
-//! the text after the settled words. Parakeet re-encodes the utterance so far and decodes it
-//! afresh. Granite recomputes only its current attention block and decodes CTC frames from the
-//! last settled one.
+//! A word can settle when two consecutive passes agree on it and all preceding words. At
+//! least a second of audio must follow the word and the model must have heard another word.
+//! Parakeet requires at least 4 s after the word while the utterance fits in the context
+//! window. Nothing settles with Parakeet until the utterance contains 3 s of audio.
 //!
-//! A word settles once two passes in a row agree on it, together with every word before it, it
-//! ends at least a second before the audio does, and the model has heard a word after it. With
-//! Parakeet, nothing settles before the utterance has 3 s of audio. A spoken form written as its
-//! word settles whole, and words where a spoken form or a special word could still be under way
-//! wait. Fillers a list leaves out go from each pass's words before any settle, so tentative
-//! text never shows them. Settled words never change. When the utterance ends, one
-//! last pass settles everything, except a sentence end at its end, which waits for the next
-//! utterance's first words, since a pause can split a sentence. With a list that leaves out
-//! disfluencies, nothing settles before that last pass, which settles the utterance cleaned.
+//! A written replacement for a spoken form settles as a unit. Words that might still match a
+//! spoken form or special word stay tentative. Selected fillers are removed before words
+//! settle, so tentative text also omits them.
 //!
-//! [`Stream`] runs it all on a thread of its own. Audio of any sample rate goes in as it comes,
-//! voice activity splits it into utterances, passes run as often as the computer keeps up with,
-//! and the text comes back as [`Event`]s. After a pause of up to 2 s, the pass that first settles
-//! an utterance's words also decodes, once, the 2 s of audio before it with up to its first 3 s,
-//! so the model hears both sides of the pause. The sentence end that closed the last utterance
-//! then stays only if the model puts one there, and the utterance's first word takes the case
-//! the model gave it there.
+//! Settled words never change. A final pass settles all words when the utterance ends. If the
+//! list enables disfluency removal, all words stay tentative until this pass settles the
+//! cleaned text. A pause can split a sentence, so a final sentence-ending mark waits for the
+//! next utterance's first words or the end of the stream.
+//!
+//! [`Stream`] runs on its own thread. It accepts audio at any sample rate and uses voice
+//! activity to split it into utterances. It runs passes as often as the computer can keep up
+//! and returns text as [`Event`]s.
+//!
+//! After a pause of at most 2 s, the pass that first settles words also decodes both sides of
+//! the pause together once. It uses the preceding 2 s and up to the first 3 s of the new
+//! utterance. The model's prediction determines whether to keep the previous sentence-ending
+//! mark and how to capitalize the next word.
+//! A restart comes first. With English punctuation on, the rules decide a period after an
+//! article, a possessive, or another word that often leaves a sentence unfinished before the
+//! prediction does.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -58,14 +65,13 @@ const HOP: usize = 160;
 /// How passes over an utterance are made and when words settle.
 #[derive(Debug, Clone)]
 pub struct PassConfig {
-    /// Settled audio Parakeet re-encodes before the unsettled part, as context. The default of
-    /// 30 s is the longest utterance, so each pass encodes the whole utterance. On a window that
-    /// starts in the middle of a sentence, Parakeet sometimes emits nothing at all.
+    /// Duration of settled audio Parakeet re-encodes as context before the unsettled audio.
+    /// The default of 30 s covers the longest normal utterance, so each pass encodes the
+    /// whole utterance. Starting a window mid-sentence can cause Parakeet to emit nothing.
     pub context: Duration,
-    /// How long before the end of the audio a word must end to settle. Parakeet's words wait at
-    /// least 4 s while the utterance fits in `context`, since its hypothesis of a word can change
-    /// until it has heard that much after it. A word said twice ("yeah, yeah") is heard once on
-    /// less, and would settle so.
+    /// Minimum duration of audio after a word before it can settle. Parakeet needs at least 4
+    /// s while the utterance fits in `context`. With less audio it may still revise the word
+    /// and often transcribes a repetition ("yeah, yeah") only once.
     pub settle_margin: Duration,
     /// A pass's first words are dropped when they repeat the last settled words and end within
     /// this long after them, since they're the settled words heard again.
@@ -73,13 +79,14 @@ pub struct PassConfig {
 }
 
 impl PassConfig {
-    /// This config as a pass over `seconds` of audio uses it, with the settle margin at least
-    /// [`PARAKEET_SETTLE_MARGIN`] for Parakeet while the utterance fits in `context`, so every
-    /// window starts at its first sample. Past that, a window can start inside the utterance,
-    /// where Parakeet sometimes hears nothing at all, so the words must settle as the passes go
-    /// rather than wait for the last one. Voice activity cuts speech at 30 s, so a Streamer's
-    /// utterance runs longer only when the model still hears a word where voice activity ended it
-    /// and the utterance goes on.
+    /// Returns the settings for a pass over `seconds` of audio. While the utterance fits in
+    /// `context`, all windows start at its first sample. Parakeet then uses a margin of at
+    /// least [`PARAKEET_SETTLE_MARGIN`].
+    ///
+    /// Longer utterances can have windows starting mid-utterance. Parakeet sometimes emits
+    /// nothing for these windows, so words must settle before the final pass. The detector
+    /// cuts speech at 30 s. A Streamer utterance lasts longer only if the model still hears a
+    /// word at a detected end and the utterance continues.
     fn for_pass(&self, parakeet: bool, seconds: f64) -> PassConfig {
         let mut config = self.clone();
         if parakeet && seconds <= self.context.as_secs_f64() {
@@ -166,9 +173,9 @@ struct Hyp {
 /// A settled word, kept to recognize its audio when a later pass hears it again.
 #[derive(Debug, Clone)]
 struct SettledWord {
-    /// The normalized words of each way a pass may hear it, as written, as heard, and for an
-    /// entry's spoken form or word, as the entry's word and each of its forms, each followed by
-    /// what came after it and without that.
+    /// Normalized spellings a pass might produce, both as written and as heard. For an entry
+    /// this also includes its written word and each spoken form, with and without the text
+    /// following the match.
     spellings: Vec<Vec<String>>,
     /// The frame of its first heard token, and the frame after its last.
     heard: Range<usize>,
@@ -179,8 +186,9 @@ struct SettledWord {
 }
 
 impl SettledWord {
-    /// A settled word written as `ids`, which decode to `text`, and heard on frames `heard` as
-    /// `as_heard`. `entries` are those it stands for, with the text after their word.
+    /// Creates a settled word from `ids` that decode to `text`. The model heard `as_heard` on
+    /// frames `heard`. `entries` records matching entries and the text after each written
+    /// word.
     fn new(
         spoken: &Spoken,
         text: &str,
@@ -226,11 +234,11 @@ pub struct UtteranceStream {
     log_mel: Option<LogMelStream>,
     /// The text settled so far, which filler removal goes on from.
     settled: String,
-    /// The last words the stream's previous utterance settled, which filler removal goes on from
-    /// too, so a stutter split by a pause loses its second copy.
+    /// Last settled words of the preceding utterance. Filler removal uses them to remove the
+    /// second copy of a stutter split by a pause.
     carried: String,
-    /// The audio before the utterance after a short pause, the end of the last one and the pause,
-    /// which the pass that first settles words decodes once with the utterance.
+    /// Audio before an utterance after a short pause. The first pass to settle words decodes
+    /// the end of the last utterance and the pause once with the new utterance.
     context: Vec<f32>,
     /// Granite's tokens for a sentence end.
     sentence_ends: Vec<u32>,
@@ -296,9 +304,8 @@ impl UtteranceStream {
         self.audio.extend_from_slice(samples);
     }
 
-    /// Drops audio past `samples`, as when the end of an utterance is found after it arrived.
-    /// Removes and returns the audio past `samples`, as when the utterance's end is found after
-    /// that audio arrived. Audio a pass already gave Granite's blocks stays.
+    /// Removes and returns audio after `samples` if the end of an utterance was detected
+    /// late. Keeps audio already passed to Granite's blocks.
     pub fn split_off(&mut self, samples: usize) -> Vec<f32> {
         let kept = (self.granite.as_ref().map(|g| g.samples()))
             .max(self.log_mel.as_ref().map(|l| l.samples()))
@@ -338,9 +345,9 @@ impl UtteranceStream {
         Ok(out)
     }
 
-    /// Decodes the context and the start of the audio so far in one go, once, to tell what the
-    /// model hears at the pause before the utterance's first words, with the end of the last
-    /// utterance before it. None when it hears no word on one side.
+    /// Decodes the context and the start of the utterance together once to hear both sides of
+    /// the preceding pause. The context includes the end of the last utterance. Returns
+    /// `None` if either side has no words.
     fn hear_the_pause(&mut self, model: &Model, finished: bool) -> Option<Pause> {
         let after = self.audio.len().min(samples(AFTER_PAUSE));
         let finished = finished && after == self.audio.len();
@@ -405,9 +412,9 @@ impl UtteranceStream {
         })
     }
 
-    /// Settles what a pass heard. Repeats of the settled text go and the stream's timing is
-    /// read on the tokens as heard, and spoken forms are written as their words last, so a
-    /// form's word never splits and the settled text's audio stays known.
+    /// Settles words from one pass. Removes duplicates of settled text and computes timing on
+    /// the original tokens before replacing spoken forms. This keeps replacements intact and
+    /// preserves the link between settled text and audio.
     fn settle(
         &mut self,
         tokenizer: &Tokenizer,
@@ -425,9 +432,9 @@ impl UtteranceStream {
             Some(words) => write_symbols(words, tokenizer, hyp),
             None => hyp,
         };
-        // Fillers go before anything settles, going on from the settled text, so a word whose
-        // fate depends on the next one is the last of the pass until that one comes, and what
-        // protects a word from going may have settled before it.
+        // Remove fillers before words settle. A word that depends on the next one stays last
+        // until that word arrives. Use settled text as context because it may already contain
+        // the words that prevent a deletion.
         let settled_context = Context::after_carried(&self.carried, &self.settled);
         let hyp = match self.words.as_ref() {
             Some(words) => remove_fillers(words, tokenizer, &settled_context, hyp),
@@ -489,12 +496,11 @@ impl UtteranceStream {
             {
                 settle += 1;
             }
-            // Nothing settles from where a spoken form or a special word could still be under
-            // way, since the words from the first that can't settle on may still change. So a
-            // word that one may still protect from filler removal settles only once it's whole
-            // or can no longer be. A form or word holds back at most its own words.
-            // Nor from where a run of words and spoken symbols could still go on, so a run
-            // settles whole.
+            // Keep a possible spoken form or special word tentative from its first token.
+            // Later words may still change and a complete match may protect a filler. Wait
+            // until the match completes or becomes impossible. A match holds back at most its
+            // own words. Also wait for an open run of words and spoken symbols so it settles
+            // as a unit.
             let ids: Vec<u32> = heard.iter().map(|h| h.id).collect();
             while settle > 0
                 && let Some(words_list) = self.words.as_deref()
@@ -609,16 +615,16 @@ impl UtteranceStream {
         }
     }
 
-    /// Drops what a pass hears again of the settled text, from the tokens it heard. A model can
-    /// place a word slightly earlier near the end of its audio than it does once more audio
-    /// follows, so a settled word, or its end, may show up again just after the settled text,
-    /// and spelled another way, as written or as one of its spoken forms. Leading tokens that
-    /// can't start a word are such ends. The pass's words are formed over `context`, what it
-    /// heard of the settled audio before `hyp`, and the new tokens together, so a word that
-    /// starts on the settled audio stays whole. [`heard_again`] matches the last settled words
-    /// to them, and the leading new words it matches go if they end within
-    /// `config.repeat_window` of the settled text. Returns a newly heard sentence end
-    /// separately so it can settle with the following word.
+    /// Removes settled words transcribed again by this pass. A word near the end of a window
+    /// can shift later as more audio arrives. The word or its ending may reappear just after
+    /// the settled text in its written form or as a spoken variant. Leading tokens that
+    /// cannot start a word are such endings.
+    ///
+    /// Builds words across `context` and the new tokens to preserve words that start in
+    /// settled audio. `context` contains the tokens heard on that audio before `hyp`.
+    /// [`heard_again`] matches the latest settled words against the result. Drops matching
+    /// leading words if they end within `config.repeat_window` of the settled text. Returns a
+    /// newly heard sentence end separately so it can settle with the following word.
     fn drop_repeats(
         &self,
         tokenizer: &Tokenizer,
@@ -687,15 +693,15 @@ impl UtteranceStream {
         (hyp, late_end)
     }
 
-    /// Re-encodes the unsettled audio with up to `config.context` of settled audio before it,
-    /// decodes the window from its start, and keeps the tokens from the end of the settled text
-    /// on. The window's features are normalized over the window, as NVIDIA's buffered streaming
-    /// does.
+    /// Re-encodes unsettled audio with up to `config.context` of preceding settled audio.
+    /// Normalizes features over the whole window as in NVIDIA's buffered streaming. Decodes
+    /// from the start of the window and keeps only tokens from the end of the settled text
+    /// onward.
     ///
-    /// Decoding the window afresh costs a little more than continuing from the decoder state
-    /// saved after the settled text, but the state can disagree with a window that hears more.
-    /// A word placed a frame or two early near the end of one window is heard again by the next,
-    /// and a transducer that already closed the sentence there may then emit nothing at all.
+    /// Decoding from scratch costs slightly more than resuming from the saved decoder state.
+    /// That state can disagree with a longer window. A word placed one or two frames early in
+    /// the previous window may appear again. If the transducer already ended the sentence
+    /// there, it may emit nothing.
     fn parakeet_hypothesis(
         &mut self,
         model: &Parakeet,
@@ -822,8 +828,8 @@ pub struct StreamConfig {
     /// Passes start at least this many times the last pass's duration apart, so a slow
     /// computer shows tentative text less often instead of falling behind.
     pub interval_factor: f64,
-    /// An utterance ends only once the model has heard no word in this much audio at its end,
-    /// which keeps a quiet word from being cut off.
+    /// Minimum trailing audio without a recognized word before the utterance can end. This
+    /// prevents quiet words from being cut off.
     pub endpoint_quiet: Duration,
 }
 
@@ -840,9 +846,10 @@ impl Default for StreamConfig {
     }
 }
 
-/// What a stream reports. The settled texts join in order, and the current tentative text
-/// follows them. Times count seconds of audio from the stream's start, and `utterance` numbers
-/// the utterances from 0. An utterance's last text can come after the next one has started.
+/// An event from a stream. The transcript consists of all settled text in order followed by
+/// the latest tentative text. Times are in seconds of audio from the start of the stream.
+/// `utterance` starts at 0. The last text for an utterance may arrive after the next one
+/// starts.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// Speech started at `at`.
@@ -851,9 +858,9 @@ pub enum Event {
     Tentative { utterance: u64, text: String },
     /// Words that won't change, to append after the earlier settled text.
     Settled { utterance: u64, text: String },
-    /// The utterance ended. Its speech ended at `speech_end`, and all its text has settled, except
-    /// a sentence end at its end, which stays tentative text of this utterance until the next
-    /// one's first words settle or the stream finishes.
+    /// The utterance ended. Speech stopped at `speech_end`. All words have settled. A final
+    /// sentence-ending mark remains tentative for this utterance until the next utterance's
+    /// first words settle or the stream finishes.
     UtteranceEnd {
         utterance: u64,
         at: f64,
@@ -887,7 +894,7 @@ struct Active {
 }
 
 /// The synchronous core of a [`Stream`], experimental like it. It takes audio, splits it into
-/// utterances and runs passes when asked. [`Stream`] decides when.
+/// utterances, and runs passes when asked. [`Stream`] decides when.
 pub struct Streamer {
     model: Arc<Model>,
     config: StreamConfig,
@@ -1271,10 +1278,12 @@ impl Boundary {
     }
 }
 
-/// The events that settle or drop the sentence end `held` once the next utterance's words first
-/// settle (`first`), and those words, `settled`, after the text before the pause, `previous`.
-/// A restart takes precedence over the punctuation rules for unfinished sentences. Otherwise
-/// what the model heard across the pause (`pause`) or the words' case decides.
+/// Resolves the pending sentence end `held` when the first words `settled` of the next
+/// utterance settle (`first`). Returns the events and the new words after `previous`. A
+/// restart decides first. The punctuation rules then decide a period after an article, a
+/// possessive, or another word that often leaves a sentence unfinished. Where they keep it, a
+/// continuation heard across the pause (`pause`) still joins the sentence. Otherwise the
+/// prediction from decoding the pause decides, or the first word's case if there is none.
 fn resolve_pause(
     previous: &str,
     held: &mut Option<Boundary>,
@@ -1284,13 +1293,13 @@ fn resolve_pause(
     words: Option<&Compiled>,
 ) -> (Vec<Event>, String) {
     let mut events = Vec::new();
-    // The utterance's first words saying the last words before the pause again, after a
-    // hesitation or an editing word if any, start the sentence over ("I guess, | well, I
-    // guess we"), whatever the decode made of the pause, and after a pause of any length.
-    // The words are the decode's, as said, or the first settled ones when there was no
-    // decode or it heard nothing. With a tagger the utterance's text is whole and cleaned by
-    // now, and the copy and the words before it go from it, unless they start a special
-    // word, which keeps its words as a stutter's copy does.
+    // A restart repeats the last words before the pause, possibly after a hesitation or
+    // editing word ("I guess, | well, I guess we"). It continues the sentence regardless of
+    // pause length or the model's prediction. Use the words decoded across the pause or the
+    // first settled words if there was no decode or it heard nothing.
+    // With a tagger the utterance is complete and cleaned. Remove the copy and any words
+    // before it unless they start a special word. Special words also keep repeated words that
+    // would otherwise count as stutters.
     let heard: Vec<&str> = match pause {
         Some(p) => p.first_words.iter().map(String::as_str).collect(),
         None if first => settled.split_whitespace().take(FIRST_WORDS).collect(),
@@ -1379,15 +1388,18 @@ fn resolve_pause(
 /// Marks that end a sentence.
 const SENTENCE_END: [char; 3] = ['.', '?', '!'];
 
-/// The events that settle or drop the sentence end `held` (an utterance's number and its mark)
-/// once the next utterance's first words, `settled`, settle, and those words to settle. The mark
-/// goes when the sentence goes on (`goes_on` is `Some(true)`), and the next words take a capital
-/// when they start a new one (`Some(false)`). Either way it leaves the held utterance's tentative
-/// text. When the sentence goes on with a copy of the held utterance's last word, `previous`
-/// ending in it, and that's a word that can't end a clause, the copy is a stutter and goes with
-/// the mark ("...and." then "and then"). When the sentence goes on with a `restart` whose words
-/// stay, a comma marks the pause before them ("...I guess," then "well, I guess we"). With a list
-/// that removes no words, a restart's copy stays even where it's a stutter.
+/// Resolves `held` (the utterance number and sentence-ending mark) once the first words of
+/// the new utterance have settled. Returns the events and those words (`settled`). The mark
+/// leaves the old utterance's tentative text in all cases.
+///
+/// If `goes_on` is `Some(false)`, the function capitalizes the next word to start a sentence.
+/// For `Some(true)` it drops the mark. If the next word repeats the last word of `previous`
+/// and that word cannot end a clause, it also drops the repetition ("...and." then "and
+/// then").
+///
+/// On a `restart`, the function inserts a comma at the pause if it keeps the repeated words
+/// ("...I guess," then "well, I guess we"). A list that removes no words preserves the
+/// repetition even if it is a stutter.
 fn resolve_held(
     held: (u64, char),
     previous: &str,
@@ -1426,9 +1438,9 @@ fn resolve_held(
     (events, text)
 }
 
-/// `settled` without its first word when that's a copy of the last word of `previous` that can't
-/// end a clause, and doesn't start a special word that keeps its case ("to the." then "The
-/// Hague").
+/// Removes the first word of `settled` if it repeats the last word of `previous` and cannot
+/// end a clause. Keeps the word if it starts a special word that preserves case ("to the."
+/// then "The Hague").
 fn without_a_copy_of<'a>(previous: &str, settled: &'a str, words: Option<&Compiled>) -> &'a str {
     let core = |w: &str| fillers::split(w).1.to_lowercase();
     let (Some(last), Some(first)) = (
@@ -1465,10 +1477,10 @@ const CONTEXT: Duration = Duration::from_secs(2);
 /// bounds its cost.
 const AFTER_PAUSE: Duration = Duration::from_secs(3);
 
-/// The probability of a sentence end Granite must give a short pause, heard with the context
-/// before it and the words after it, for the sentence end that closed the utterance before the
-/// pause to stay. Streamed, 0.003 got more dictated pauses right than 0.0003, the best value on
-/// pauses in AMI meetings decoded offline, and as many of the same meetings' pauses.
+/// Minimum probability Granite must assign to a sentence end to keep the mark at a short
+/// pause. The prediction uses speech on both sides. In streaming, 0.003 got more dictated
+/// pauses right than 0.0003 and as many AMI pauses. The best offline threshold for those AMI
+/// meetings was 0.0003.
 const GRANITE_SENTENCE_END: f32 = 0.003;
 
 /// Samples of 16 kHz audio in `d`.
@@ -1492,10 +1504,10 @@ struct Pause {
     first_words: Vec<String>,
 }
 
-/// Where a decode of the context and the utterance heard the pause between them, as the frames
-/// from the context's last word to just after the utterance's first word, whether a sentence
-/// end came between them, and the index of the first word's first token. None when it heard no
-/// word on one side.
+/// Locates the pause in the combined decode of the context and utterance. Returns the frames
+/// from the last context word through the first utterance word, whether a sentence ended
+/// between them, and the first token index of that first word. Returns `None` if either side
+/// lacks words.
 fn junction(tokenizer: &Tokenizer, heard: &Heard) -> Option<(Range<usize>, bool, usize)> {
     let word = |h: &Hyp| tokenizer.decode(&[h.id]).chars().any(char::is_alphanumeric);
     let (context, new) = heard.tokens.split_at(heard.new);
@@ -1578,12 +1590,11 @@ fn last_words(text: &str) -> String {
     words[words.len().saturating_sub(SpecialWords::MAX_PARTS)..].join(" ")
 }
 
-/// Whether `text`, the first settled words of an utterance after one that ended with a sentence
-/// end, goes on with that sentence (`Some(true)`), starts a new one (`Some(false)`), or is left
-/// as it is (`None`). Granite writes an utterance's first word with a capital even where the
-/// sentence goes on, and sometimes a new sentence's first word without one, so a capital leaves
-/// the text as it is, a lower-case word that joins words (and, of, which) goes on, and another
-/// lower-case word starts a new sentence. A comma first goes on too.
+/// Checks whether `text` (the first settled words after an utterance ending in a sentence
+/// mark) continues the previous sentence. Granite can capitalize a continuation or start a
+/// new sentence in lowercase. An initial capital leaves the text unchanged (`None`). A
+/// leading comma or lowercase connecting word (and, of, which) continues the sentence
+/// (`Some(true)`). Other lowercase words start a sentence (`Some(false)`).
 fn sentence_goes_on(text: &str, words: Option<&Compiled>) -> Option<bool> {
     let text = text.trim_start();
     if text.starts_with([',', ';', ':']) {
@@ -1646,18 +1657,17 @@ enum Message {
     Finish,
 }
 
-/// How a stream's passes went.
+/// Timing statistics for a stream.
 #[derive(Debug, Clone, Default)]
 pub struct StreamStats {
     pub passes: usize,
     /// Time spent in passes.
     pub busy: Duration,
-    /// The longest pass.
     pub longest: Duration,
 }
 
-/// Streaming recognition on a thread of its own, which is experimental. Push audio as it
-/// arrives, and events come back through the callback given to [`Stream::start`].
+/// Experimental streaming recognition on a separate thread. Push audio as it arrives. The
+/// callback passed to [`Stream::start`] receives the events.
 pub struct Stream {
     sender: mpsc::Sender<Message>,
     worker: JoinHandle<Result<StreamStats>>,
@@ -1740,7 +1750,7 @@ impl Stream {
         let _ = self.sender.send(Message::Words(words));
     }
 
-    /// Ends the input, waits for the last events and returns how the passes went.
+    /// Ends the input, waits for the last events, and returns how the passes went.
     pub fn finish(self) -> Result<StreamStats> {
         let _ = self.sender.send(Message::Finish);
         self.worker
@@ -1866,7 +1876,7 @@ fn write_spoken(spoken: &Spoken, tokenizer: &Tokenizer, heard: &[Hyp]) -> Vec<Hy
 
 /// `hyp` with the spoken symbols of code-like runs written as characters and dictated paths
 /// snapped, if `words` write them. A run's tokens are joined so they settle together, take the
-/// frames of its words and resume where its last word did.
+/// frames of its words, and resume where its last word did.
 fn write_symbols(words: &Compiled, tokenizer: &Tokenizer, hyp: Vec<Hyp>) -> Vec<Hyp> {
     if words.symbols.is_none() {
         return hyp;
@@ -1894,7 +1904,7 @@ fn write_symbols(words: &Compiled, tokenizer: &Tokenizer, hyp: Vec<Hyp>) -> Vec<
 }
 
 /// `hyp` with `words`' fillers left out, if any are to go, after the settled text, whose
-/// `context` this is. Special words, spoken forms' words and spotted words keep their spelling.
+/// `context` this is. Special words, spoken forms' words, and spotted words keep their spelling.
 /// A word's new tokens share its frames and resume where it did.
 fn remove_fillers(
     words: &Compiled,
@@ -2048,10 +2058,10 @@ fn split_words(tokenizer: &Tokenizer, before: Option<u32>, hyp: &[Hyp]) -> Vec<W
     words
 }
 
-/// Audio a Parakeet utterance needs before any of its words settle. Parakeet decodes the window
-/// from the utterance's start with its features normalized over the window, and over the first
-/// seconds its hypothesis of the first words still changes as more audio comes, often hearing a
-/// word said twice as one ("No, it" where more audio hears "No no no it").
+/// Minimum audio required before Parakeet settles words. It decodes from the start of the
+/// utterance with features normalized over the window. As more audio arrives during the first
+/// few seconds, Parakeet can revise its opening words. It often transcribes repeated words
+/// only once ("No, it" instead of "No no no it").
 const PARAKEET_FIRST_SETTLE: Duration = Duration::from_millis(3000);
 
 /// The least time before the end of the audio a Parakeet word must end to settle. Parakeet's
@@ -2068,23 +2078,27 @@ const MAX_REPEAT: usize = 3;
 /// the pass that settled it, and a word said again came three frames or more after it.
 const FIT: usize = 3;
 
-/// The settled words kept once they're joined. The repeat check and Granite's re-alignment use
-/// the last [`MAX_REPEAT`], and a later pass can complete an entry's word or form whose first
-/// words, at most all but one of [`SpecialWords::MAX_PARTS`], are the last ones kept.
+/// Number of settled words retained after joining. Repeat detection and Granite realignment
+/// use the last [`MAX_REPEAT`]. A later pass may complete a written entry or spoken form
+/// that began in the retained words. At most [`SpecialWords::MAX_PARTS`] minus one of its
+/// words can already have settled.
 const KEPT: usize = if SpecialWords::MAX_PARTS - 1 > MAX_REPEAT {
     SpecialWords::MAX_PARTS - 1
 } else {
     MAX_REPEAT
 };
 
-/// Which words of a pass, normalized as `texts` and heard on `frames`, hear the settled words
-/// `settled` again. Each settled word, oldest first, takes the first word after those taken
-/// that starts one of its spellings and fits its frames, so each stands for one word of the
-/// pass, and a copy of it said again stays. A word fits when its frames overlap the settled
-/// word's or start less than [`FIT`] frames after them. A word on the settled word's frames may
-/// also be just the end of a spelling ("control" of "cube control"), as the pass's window began
-/// inside it, the word split another way with only its end the same ("themselves" heard again
-/// as "inselves"), or the word cut short ("be" for "beep"), so a copy after it stays.
+/// Identifies words in `texts` that repeat `settled` on the same audio. `texts` holds
+/// normalized words from this pass and `frames` holds their timings.
+///
+/// Matches settled words from oldest to newest. Each takes the first word after previous
+/// matches that starts one of its spellings and fits its timing. The frames must overlap or
+/// start less than [`FIT`] frames after the settled word. Each settled word matches only
+/// once, so deliberate repetitions stay.
+///
+/// On overlapping frames the window may start inside a spelling ("control" in "cube
+/// control"). A different split may preserve only the ending ("inselves" for "themselves").
+/// Even a truncated word ("be" for "beep") counts as a match, so a copy after it stays.
 fn heard_again(settled: &[SettledWord], texts: &[String], frames: &[Range<usize>]) -> Vec<bool> {
     let mut taken = vec![false; texts.len()];
     let mut from = 0;
@@ -2925,7 +2939,7 @@ mod tests {
         let mut words = fillers();
         words.add_code_word("New um").unwrap();
         let (mut s, tok) = stream_with(&words, 50);
-        // "New" on frame 40, "um" on frame 46 and "city" on frame 49. Only "New" ends early
+        // "New" on frame 40, "um" on frame 46, and "city" on frame 49. Only "New" ends early
         // enough to settle, and it waits, since "um" may still change.
         let heard = [(42, 40), (11, 46), (13, 46), (79, 46), (44, 49)];
         let config = PassConfig {
@@ -3177,7 +3191,7 @@ mod tests {
         );
     }
 
-    /// Special words with English fillers, the hand-written tagger and `special` as asked.
+    /// Special words with English fillers, the hand-written tagger, and `special` as asked.
     fn list(fillers: bool, tagger: bool, special: &[&str]) -> Compiled {
         let tok = crate::biasing::tests::tokenizer();
         let mut words = SpecialWords::new();
@@ -3933,7 +3947,7 @@ mod tests {
     fn a_large_push_keeps_the_audio_before_its_onset() {
         let dir = std::env::var_os("GRANITE_SPEECH_DIR").expect("set GRANITE_SPEECH_DIR");
         let model = Arc::new(Model::load(dir.as_ref(), &crate::Options::default()).unwrap());
-        // 1 s of quiet, 2.5 s of speech-level noise and 0.5 s of quiet in one push, more than
+        // 1 s of quiet, 2.5 s of speech-level noise, and 0.5 s of quiet in one push, more than
         // the 2 s a stream keeps before its newest sample.
         let mut seed = 0x9e37_79b9u64;
         let audio: Vec<f32> = (0..4 * SAMPLE_RATE)

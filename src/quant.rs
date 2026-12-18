@@ -3,7 +3,7 @@
 //!
 //! A weight matrix of `n` outputs and `k` inputs is stored as panels of 16 outputs, with the
 //! inputs running inside each panel, so panel `p` holds `k` runs of 16 values. Outputs past `n`
-//! in the last panel are zero. The values are f32, f16, bf16 or int8. Int8 comes in two kinds.
+//! in the last panel are zero. The values are f32, f16, bf16, or int8. Int8 comes in two kinds.
 //!
 //! - [`Precision::Int8`] has one f32 scale per output channel, `w = q * scale`.
 //! - [`Precision::Q8_0`] has one scale per block of 32 inputs of each output, as in GGUF's

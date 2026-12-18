@@ -5,24 +5,24 @@
   </picture>
 </h1>
 
-Telmo is a speech recognition engine in pure Rust that runs on the CPU in a library with no
-dependencies. It transcribes with two open models, both with punctuation and capitals.
+Telmo is a speech recognition engine written in pure Rust. The core library runs on the CPU
+and uses only the standard library. Both supported models produce transcripts with punctuation
+and capitalization.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/mesa-hills-research/telmo/main/docs/images/telmo-demo.png">
   <img src="https://raw.githubusercontent.com/mesa-hills-research/telmo/main/docs/images/telmo-demo.gif" alt="A waveform of dictated speech fills in as Telmo writes what was said. Then the filler words are struck out and the cleaned sentence appears below." width="830">
 </picture>
 
-- IBM's [Granite Speech 5.0 470M TurboCTC](https://huggingface.co/ibm-granite/granite-speech-5.0-470m-turboctc),
-  for English, French, German, Spanish, Portuguese, Italian and Japanese. It's the default, with
-  8-bit weights in a 477 MB pack.
-- NVIDIA's [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), for
-  English and 24 other European languages, with a timestamp for every token. Telmo uses it for
-  the 19 languages Granite doesn't know.
+- IBM's [Granite Speech 5.0 470M TurboCTC](https://huggingface.co/ibm-granite/granite-speech-5.0-470m-turboctc)
+  supports English, French, German, Spanish, Portuguese, Italian, and Japanese. Telmo uses it
+  by default.
+- NVIDIA's [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) supports
+  English and 24 other European languages. It provides a timestamp for every token. Telmo uses
+  Parakeet for the 19 languages Granite doesn't support.
 
-The core uses only the standard library and brings its own safetensors, GGUF and JSON readers,
-FFT, resampler, matrix kernels and thread pool. A model is converted once into a pack, Telmo's
-own weight file, which loads in milliseconds by mapping it into memory.
+Telmo converts the model weights once and stores them in a file called a pack. It memory-maps
+the pack to load it in milliseconds.
 
 ## Install
 
@@ -39,12 +39,13 @@ The `telmo` command downloads models over HTTPS with [ureq](https://crates.io/cr
 telmo transcribe speech.wav
 ```
 
-The first time, Telmo asks before it downloads Granite Speech from Hugging Face (about 950 MB,
-packed to 477 MB) into your cache directory. `--model parakeet` uses Parakeet instead, from
-NVIDIA's 8-bit file (714 MB, packed to 723 MB). `telmo models` lists what's installed, and
-`telmo help` lists the options.
+On first use Telmo asks before downloading Granite Speech from Hugging Face to your cache
+directory. The download is about 950 MB and the pack is 477 MB. Use `--model parakeet` to
+select Parakeet instead. Telmo converts NVIDIA's 714 MB 8-bit file to a 723 MB pack.
 
-To download and pack a model yourself, fetch its files from Hugging Face and convert them.
+Run `telmo models` to list installed models or `telmo help` to see all the options.
+
+To download and pack Granite Speech yourself:
 
 ```text
 curl -L --create-dirs -o granite/config.json https://huggingface.co/ibm-granite/granite-speech-5.0-470m-turboctc/resolve/1dd23f46f6d4e6eae2531982ba2e33220086dd97/config.json
@@ -56,33 +57,41 @@ telmo transcribe --model granite-int8.pack speech.wav
 
 ## Record prompted speech
 
-To collect test recordings, install the command with the `record` feature. It records from the
-microphone with [Capta](https://crates.io/crates/capta), in pure Rust, so building it needs no
-system package. On Linux it needs PulseAudio, or PipeWire with pipewire-pulse, which the desktops
-of Ubuntu, Fedora and Debian run by default.
+To collect test recordings, install the command with the `record` feature. Telmo uses
+[Capta](https://crates.io/crates/capta) to record from the microphone. Capta is written in
+pure Rust, so you don't need any system packages to build it. On Linux you need PulseAudio or
+PipeWire with pipewire-pulse to record. The default desktops on Ubuntu, Fedora, and Debian
+already run one of these.
 
 ```text
 cargo install telmo --features record
 telmo record prompts.md recordings
 ```
 
-`prompts.md` is a text or Markdown file with numbered items such as `12. Say this.`. A heading
-that starts with `Part 2` starts a part, and the command shows it above its items. For each
-item, Enter starts the recording and Enter stops it. Then Enter keeps it, `r` redoes it, `s`
-skips it and `q` quits. A bar shows the level while recording, and the command says so when it
-hears nothing.
+Pass a text or Markdown file (`prompts.md` here) with numbered prompts like `12. Say this.`.
+To split the prompts into parts, start each heading with `Part` and a number (`Part 2`, for
+example). Telmo displays each heading above the prompts in that part.
 
-Each kept item is saved as a 16-bit mono WAV file at 48 kHz, named by its number, such as
-`recordings/07.wav`. When parts repeat numbers, a part's files start with the letter of a file
-name in backticks before its first item (`t01.m4a` gives `t01.wav`), or else with `p` and the
-part's number (`p2-01.wav`). Run the command again to continue with the items that have no file,
-and delete a file to record its item again. `telmo record --device list` shows the inputs, and
-`--device 2` or `--device usb` picks one.
+Press Enter to start recording a prompt and Enter again to stop. A bar shows the input level
+while you record. Telmo tells you if it detects silence. Press Enter to keep the recording,
+`r` to record it again, `s` to skip the prompt, or `q` to quit.
+
+Telmo saves each recording as a 16-bit mono WAV file at 48 kHz. On macOS and Windows it uses
+the device's native rate if the system can't resample the input.
+
+The file name comes from the prompt number, as in `recordings/07.wav`. To add a prefix, put a
+file name in backticks before the first prompt in a part. Telmo uses the leading letters as
+the prefix (`t01.m4a` gives `t01.wav`). If you omit the prefix and repeat a prompt number from
+an earlier part, Telmo prefixes the file name with `p` and the part number (`p2-01.wav`).
+
+Run the command again to resume with the prompts that have no recording. To record a prompt
+again, delete its file. Use `telmo record --device list` to see the available inputs and
+`--device 2` or `--device usb` to select one.
 
 ## Use it as a library
 
-The default `download` feature is for the command. Turn it off and the library builds with no
-dependencies.
+Disable the default `download` feature to build the library without dependencies. Only the
+command needs it.
 
 ```toml
 [dependencies]
@@ -98,31 +107,33 @@ let samples = telmo::resample::resample(&audio.samples, audio.sample_rate, 16000
 println!("{}", model.transcribe(&samples)?.text);
 ```
 
-`Model::load` also takes a model's directory or NVIDIA's GGUF file and converts it in memory.
-`ModelType::for_language` picks the model for a language. `telmo::stream` transcribes audio
-as it arrives, with settled and tentative text, and is described in
-[docs/streaming.md](docs/streaming.md).
+`Model::load` also accepts a model directory or NVIDIA's GGUF file and converts the weights in
+memory. Use `ModelType::for_language` to select a model by language. To transcribe audio as it
+arrives, use [`telmo::stream`](docs/streaming.md). It distinguishes settled text from tentative
+text that may still change.
 
-Names and technical terms the models rarely heard come out right more often when you pass them
-as special words, `model.transcribe_biased(&samples, &words)` with a `SpecialWords` list, with
-little change to ordinary words. A spoken form, such as "engine x" for Nginx, makes Telmo write
-the word wherever it hears the form. [docs/biasing.md](docs/biasing.md) describes both, with
-their accuracy and limits.
+To improve recognition of rare names and technical terms, pass a `SpecialWords` list to
+`model.transcribe_biased(&samples, &words)`. This has little effect on ordinary words. You can
+also specify a spoken form for a word. For example, Telmo can write Nginx wherever it hears
+"engine x". See [biasing](docs/biasing.md) for accuracy and limits.
 
-For dictation, the list can also leave out English hesitations (um, uh) and stutters ("the the",
-"I, I"), offline and streamed, with `words.set_fillers(Fillers::for_language("en"))`, and
-`telmo transcribe --remove-fillers` does the same. [docs/fillers.md](docs/fillers.md) says what
-goes and what stays. A disfluency tagger goes further, taking out false starts, repairs and
-repeated phrases once over each utterance, with `words.set_disfluencies(Some(tagger))`, and
-`Tagger::hand_written()` cleans up with hand-set rules and no model. Guards keep the words code
-dictation needs, such as spoken flags and units. `telmo transcribe --remove-disfluencies` downloads the
-tagger and runs both. [docs/disfluencies.md](docs/disfluencies.md) describes them.
+For English dictation you can also use the list to clean up the transcript:
 
-Spoken symbols such as "slash" and "dot" come out as characters where the words read as code,
-with `words.set_symbols(Symbols::for_language("en"))`, while "a dot on the map" stays as said.
-Given a project's folder, `Paths::scan` makes a dictated path come out as the file it names, so
-"source slash engine dot rs" gives src/engine.rs. `telmo transcribe --symbols` and `--paths DIR`
-do the same. [docs/paths.md](docs/paths.md) describes both.
+- To remove [hesitations and stutters](docs/fillers.md) like "um", "uh", "the the", and "I, I",
+  call `words.set_fillers(Fillers::for_language("en"))`. This works offline and in a stream.
+  The command-line option is `telmo transcribe --remove-fillers`.
+- To remove false starts, repairs, and repeated phrases as well, call
+  `words.set_disfluencies(Some(tagger))`. The [disfluency tagger](docs/disfluencies.md) runs
+  once per utterance. Use `Tagger::hand_written()` to apply hand-written rules without a model.
+  `telmo transcribe --remove-disfluencies` downloads the tagger and runs it with the filler
+  rules and guards. The guards preserve spoken flags, units, and other words you need when
+  dictating code.
+
+Use `words.set_symbols(Symbols::for_language("en"))` to turn "slash" and "dot" into characters
+in code while keeping phrases like "a dot on the map" intact. Pass a project directory to
+`Paths::scan` to match dictated paths to files. For example, "source slash engine dot rs"
+becomes `src/engine.rs`. The corresponding options for `telmo transcribe` are
+[`--symbols` and `--paths DIR`](docs/paths.md).
 
 ## Accuracy and speed
 
@@ -133,33 +144,35 @@ do the same. [docs/paths.md](docs/paths.md) describes both.
 | Parakeet TDT 0.6B v3 | NVIDIA's q8_0 | 723 MB | 1.92% | 3.59% |
 | Parakeet TDT 0.6B v3 | f32 | 2,509 MB | 1.93% | 3.60% |
 
-The numbers are word error rates on the full test sets. Parakeet's equal its model card's.
-Granite's are about 0.3 points above its card, which comes from IBM's own GPU run, and Telmo's
-transcripts equal those of the reference implementation (Hugging Face transformers) on every
-utterance compared. On short FLEURS samples Parakeet makes fewer errors than Granite in French
-(6.3% of words against 9.3%) and Portuguese (7.7% against 11.1%), so it can be the better choice
-there.
+The table shows word error rates on the full test sets. Parakeet's results are within
+0.01 percentage points of its model card. Granite's error rates are about 0.3 percentage points
+higher than the rates IBM reports on its model card for a GPU run. Telmo's Granite transcripts
+matched the reference implementation (Hugging Face transformers) on every utterance compared.
 
-On 6 cores of an Intel Core i9-13980HX, one pass over 60 s of audio runs about 20 times faster
-than real time with Parakeet, and Granite runs about 1.5 times faster than that. The method,
-the other measurements and the hardware are in [docs/measurements.md](docs/measurements.md).
+Parakeet may be a better choice for French and Portuguese. On short FLEURS samples its word
+error rate was lower than Granite's in French (6.3% vs. 9.3%) and Portuguese (7.7% vs. 11.1%).
+
+On 6 cores of an Intel Core i9-13980HX, Parakeet transcribed 60 s of audio in one pass at about
+20 times real time. Granite was about 1.5 times as fast as Parakeet. See the
+[measurements](docs/measurements.md) for the method, hardware, and other results.
 
 ## Status
 
-- Offline transcription of both models matches their reference implementations and is ready to
-  use.
-- Streaming is experimental. Its API may change, and its accuracy is a little below offline
-  transcription of the same audio.
-- Telmo uses the fastest kernels the CPU has (AVX-512, AVX2 or NEON) and plain Rust elsewhere.
-  `--isa`, `Options::isa` or the `TELMO_ISA` environment variable picks others.
-- Output is bit-identical at every thread count, because threads split the matrix products by
-  output columns.
+- Both models are ready for offline transcription. Their output matches the reference
+  implementations.
+- Streaming is experimental. The API may change and accuracy is slightly lower than for
+  offline transcription of the same audio.
+- Telmo selects the fastest kernels the CPU supports (AVX-512, AVX2, or NEON) and falls back to
+  plain Rust. Use `--isa`, `Options::isa`, or the `TELMO_ISA` environment variable to override
+  that choice.
+- Output is bit-identical at every thread count because threads split matrix products by
+  output column.
 
 ## Tests
 
-`cargo test` checks the readers, the kernels, the front ends, voice activity, the resampler and
-the WER scorer. A clone of the repository also holds golden tensors from the reference
-implementations, and the tests that compare every layer with them need the model files.
+Run `cargo test` for the standard tests. To compare each layer with the reference implementation,
+clone the repository for the speech models' golden tensors and supply the model files. The
+disfluency test needs the tagger export with its own golden tensors.
 
 ```text
 PARAKEET_TDT_DIR=parakeet-tdt-0.6b-v3 cargo test --release --test goldens -- --include-ignored
@@ -169,8 +182,7 @@ DISFLUENCY_TAGGER_DIR=disfluency-tagger cargo test --release --test disfluency_g
 
 ## License
 
-Telmo is under the MIT License or the Apache License 2.0, at your option. The models aren't
-part of it. Granite Speech is IBM's, under the Apache License 2.0. Parakeet is NVIDIA's, under
-CC BY 4.0, which asks anyone who shares it, or a pack made from it, to credit NVIDIA. The test
-clips in the repository come from LibriSpeech and FLEURS (both CC BY 4.0). [NOTICE](NOTICE)
-lists the details.
+You can use Telmo under the MIT License or the Apache License 2.0. The models are separate.
+IBM licenses Granite Speech under the Apache License 2.0. NVIDIA licenses Parakeet under
+CC BY 4.0. If you share Parakeet or a pack made from it, credit NVIDIA. The test clips come
+from LibriSpeech and FLEURS (both CC BY 4.0). See [NOTICE](NOTICE) for details.

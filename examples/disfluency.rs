@@ -1,19 +1,24 @@
-//! Writes what the disfluency tagger decides for each utterance of a words file, to compare with
-//! another implementation.
+//! Reports each word the disfluency tagger would delete so you can compare implementations.
 //!
 //! ```text
 //! cargo run --release --example disfluency -- TAGGER ROWS.jsonl [--threads N] [--guards] > OUT.jsonl
 //! cargo run --release --example disfluency -- --hand-written ROWS.jsonl [--guards] > OUT.jsonl
 //! ```
 //!
-//! TAGGER is a pack or an export directory (converted to f32), and `--hand-written` takes the
-//! hand-written tagger. Each line of ROWS.jsonl is an object with an `id` and its `words`, as the
-//! speech model wrote them. Each output line holds the `id`, whether each word is `deleted`, the
-//! tagger's probability `p` (1 where the filler rules delete the word), its most likely deleting
-//! tag's first letter in `letters`, and whether the filler rules (`filler`), the other rules or
-//! the hand-written network (`rule`), or either (`rules`) delete it. With `--guards`, `guarded`
-//! is `deleted` with the guards' vetoes undone, and with `--punctuation`, `default` and `wide` are
-//! the words as the capitals and punctuation rules fix them, by default and joining more.
+//! `TAGGER` is a pack or an export directory. The loader converts an export to f32. Use
+//! `--hand-written` instead to select the hand-written tagger. Each line of `ROWS.jsonl`
+//! contains an `id` and the `words` from the speech model.
+//!
+//! Each output line gives the same `id` and the following results per word:
+//!
+//! - `deleted` indicates a deletion.
+//! - `p` is the tagger's probability or 1 for a word the filler rules delete.
+//! - `letters` contains the first letter of the most likely deletion tag for each word.
+//! - `filler` records deletions by filler rules. `rule` records deletions by other rules or
+//!   the hand-written network. `rules` includes either kind of deletion.
+//! - `--guards` adds `guarded` with vetoed deletions removed.
+//! - `--punctuation` adds the words after capitalization and punctuation changes. `default`
+//!   uses the default rules and `wide` joins more sentences.
 
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;

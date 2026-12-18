@@ -11,8 +11,7 @@ use telmo::model::ModelType;
 
 use crate::download::{self, megabytes};
 
-/// Files of a Hugging Face repository at a pinned revision, each with its name, size and
-/// SHA-256.
+/// Files from a pinned Hugging Face revision. Each has a name, size, and SHA-256.
 macro_rules! hugging_face {
     ($repo:literal @ $revision:literal: $(($name:literal, $bytes:expr, $sha256:literal)),+ $(,)?) => {
         &[$(RemoteFile::new(
@@ -24,7 +23,8 @@ macro_rules! hugging_face {
     };
 }
 
-/// A model `--model` names, downloaded from a pinned revision and packed into the cache.
+/// A model available through `--model`. Telmo downloads a pinned revision and stores the pack
+/// in the cache.
 #[derive(Debug, PartialEq)]
 pub struct KnownModel {
     /// The name `--model` takes.
@@ -122,7 +122,7 @@ impl KnownModel {
     }
 }
 
-/// The model `transcribe` uses unless `--model` names another.
+/// Returns the model used by `transcribe` unless `--model` specifies another.
 pub fn default_model() -> &'static KnownModel {
     KNOWN_MODELS
         .into_iter()
@@ -130,9 +130,9 @@ pub fn default_model() -> &'static KnownModel {
         .expect("the default model is known")
 }
 
-/// Whether to download a missing model. `--yes` downloads it at once. Without a terminal to ask
-/// on it isn't downloaded, and otherwise `ask` decides, where an empty answer means yes and
-/// `None` (the end of input) means no.
+/// Decides whether to download a missing model. `--yes` accepts immediately. Otherwise a
+/// download needs a terminal and confirmation from `ask`. An empty response means yes and
+/// `None` (end of input) means no.
 pub fn should_download(yes: bool, interactive: bool, ask: impl FnOnce() -> Option<String>) -> bool {
     if yes {
         return true;
@@ -146,10 +146,10 @@ pub fn should_download(yes: bool, interactive: bool, ask: impl FnOnce() -> Optio
         })
 }
 
-/// The disfluency tagger's pack in the cache, downloaded first once the user agrees. The
-/// download goes to the cache's downloads folder, is checked against its size and SHA-256, and
-/// is renamed into place whole. A pack put in the cache some other way is checked once, before
-/// its first use, and resumed if it's cut short.
+/// Returns the cached disfluency tagger pack. With user confirmation, downloads it to the
+/// cache's downloads folder and checks its size and SHA-256 before renaming it into place.
+/// Checks a manually installed pack once before first use and resumes the download if the
+/// file is incomplete.
 pub fn tagger(cache: &Path, yes: bool) -> Result<PathBuf, String> {
     tagger_file(&PACK_DOWNLOAD, cache, yes)
 }
@@ -224,7 +224,8 @@ fn tagger_file(file: &RemoteFile, cache: &Path, yes: bool) -> Result<PathBuf, St
     Ok(pack)
 }
 
-/// Where the SHA-256 of a checked `pack` is recorded, in the form `sha256sum --check` reads.
+/// Returns the path for the SHA-256 of a checked `pack`. The file uses `sha256sum --check`
+/// format.
 fn checksum_path(pack: &Path) -> PathBuf {
     let mut path = pack.as_os_str().to_owned();
     path.push(".sha256");
@@ -235,7 +236,7 @@ fn checksum_line(file: &RemoteFile) -> String {
     format!("{}  {}\n", file.sha256, file.name)
 }
 
-/// Whether `path` is `file`, by its size and the SHA-256 recorded when it was checked.
+/// Checks whether `path` matches `file` by size and previously recorded SHA-256.
 fn checked(file: &RemoteFile, path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == file.bytes)
         && fs::read_to_string(checksum_path(path)).is_ok_and(|line| line == checksum_line(file))
@@ -269,7 +270,8 @@ fn fetch(
     }
 }
 
-/// How to download and pack a model by hand, into the pack `transcribe` looks for.
+/// Returns instructions for manually downloading a model and creating the pack expected by
+/// `transcribe`.
 pub fn manual_steps(model: &KnownModel, cache: &Path) -> String {
     let dir = model.download_dir_name();
     let mut steps = format!(
@@ -295,7 +297,7 @@ pub fn manual_steps(model: &KnownModel, cache: &Path) -> String {
     steps
 }
 
-/// Downloads a model into the cache and packs it, once the user agrees, and returns the pack.
+/// Downloads and packs the model in the cache after confirmation. Returns the pack.
 pub fn install(model: &KnownModel, cache: &Path, yes: bool) -> Result<PathBuf, String> {
     eprintln!("{}", model.attribution);
     let size = format!(
@@ -362,7 +364,7 @@ fn download_and_pack(model: &KnownModel, cache: &Path) -> Result<PathBuf, String
     Ok(pack)
 }
 
-/// The installed models and where they are.
+/// Lists installed models and their locations.
 pub fn list(cache: &Path) -> String {
     let mut out = format!("Cache  {}\n", cache.display());
     for model in KNOWN_MODELS {
@@ -374,7 +376,7 @@ pub fn list(cache: &Path) -> String {
         };
         let _ = writeln!(out, "{:<10}{status}", model.name);
     }
-    // A pack of another size is a download cut short, which the next run resumes.
+    // Treat a size mismatch as an interrupted download and resume it on the next run.
     let status = match fs::metadata(cache.join(PACK_DOWNLOAD.name)) {
         Ok(meta) if meta.is_file() && meta.len() == PACK_DOWNLOAD.bytes => {
             format!("{:>4} MB  {}", megabytes(meta.len()), PACK_DOWNLOAD.name)

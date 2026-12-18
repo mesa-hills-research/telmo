@@ -1,9 +1,8 @@
-//! Kernels for aarch64 CPUs, which all have NEON.
+//! Kernels for aarch64 CPUs. All have NEON.
 //!
-//! Every function here is compiled with NEON enabled. The table in [`kernels`] is only built
-//! after detection confirms it, which makes the safe wrappers sound.
-//!
-//! The tests compare them with the scalar kernels on any aarch64 CPU.
+//! The kernels compile with NEON enabled. [`kernels`] checks for NEON before building the
+//! dispatch table, so the wrappers are safe to call. Tests compare these kernels with the
+//! scalar versions on any aarch64 CPU.
 
 use std::arch::aarch64::*;
 use std::arch::asm;
@@ -155,9 +154,10 @@ const BF16: u8 = 1;
 const INT8: u8 = 2;
 const Q8_0: u8 = 3;
 
-/// An `R x 16` register tile over narrow weights, each input's 16 values widened once in
-/// registers (int8 times its scale) and shared by the `R` rows. The values and the order of the
-/// fused multiply-adds are those of `widen` followed by `tile_rows`, so the sums are identical.
+/// Computes an `R x 16` tile with narrow weights. For each input, all `R` rows share 16
+/// weights widened once in registers. Widening an int8 weight multiplies it by its scale. The
+/// values and the order of fused multiply-adds match `widen` followed by `tile_rows`, so the
+/// sums are identical.
 #[target_feature(enable = "neon")]
 unsafe fn tile_narrow_rows<const R: usize, const P: u8>(
     k: usize,
@@ -245,9 +245,10 @@ unsafe fn tile_narrow_rows<const R: usize, const P: u8>(
     }
 }
 
-/// The low four f16 values of `h` as f32. FCVTL is exact, and like `quant::f16_to_f32` it
-/// quiets signalling NaNs and keeps their payload (with the default FPCR, which leaves the
-/// default-NaN mode off). Rust's f16 vector intrinsics aren't stable, hence the assembly.
+/// Converts the low four f16 values of `h` to f32. FCVTL is exact. The default FPCR leaves
+/// default-NaN mode off, so FCVTL quiets signalling NaNs and preserves their payloads just
+/// like `quant::f16_to_f32`. Rust's f16 vector intrinsics aren't stable yet, so this uses
+/// assembly.
 #[target_feature(enable = "neon")]
 fn f16_low_to_f32(h: uint16x8_t) -> float32x4_t {
     let out: float32x4_t;
@@ -430,7 +431,7 @@ unsafe fn store(
     assert!(acc.len() >= PANEL && bias.is_none_or(|b| b.len() >= PANEL));
     let vscale = vdupq_n_f32(scale);
     for o in (0..PANEL).step_by(4) {
-        // SAFETY: `acc`, `bias` and `c` hold 16 values.
+        // SAFETY: `acc`, `bias`, and `c` hold 16 values.
         unsafe {
             let mut v = vld1q_f32(acc.as_ptr().add(o));
             if let Some(b) = bias {
@@ -487,7 +488,7 @@ unsafe fn layer_norm(x: &[f32], out: &mut [f32], gamma: &[f32], beta: &[f32], ep
     let rstd = 1.0 / (sq / n as f32 + eps).sqrt();
     let vrstd = vdupq_n_f32(rstd);
     for i in (0..n / 4 * 4).step_by(4) {
-        // SAFETY: `i + 4 <= n`, and `out`, `gamma` and `beta` hold `n` values.
+        // SAFETY: `i + 4 <= n`, and `out`, `gamma`, and `beta` hold `n` values.
         unsafe {
             let d = vmulq_f32(vsubq_f32(vld1q_f32(xp.add(i)), vmean), vrstd);
             let y = vfmaq_f32(

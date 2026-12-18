@@ -1,14 +1,15 @@
-//! Time and weight traffic of the matrix product per weight precision, on the shapes where
-//! reading the weights dominates (Parakeet's decoder steps with one row and short streaming
-//! windows of 8 rows), plus a long pass (512 rows) for comparison.
+//! Measures matrix multiplication time and weight traffic at each precision. Reading weights
+//! dominates Parakeet decoder steps (one row) and short streaming windows (8 rows). A long
+//! pass (512 rows) provides a comparison.
 //!
 //! ```text
 //! cargo bench --bench weights [-- --threads 1,6] [--precisions f32,f16,bf16,int8,q8_0]
 //! ```
 //!
-//! Each line gives the microseconds per call (best of 5 runs of many calls) and the weight
-//! bytes read per second. The weights of all the shapes together are larger than the caches, as
-//! in a decoder step that runs the LSTM, then the joint, then the LSTM again.
+//! Each line shows microseconds per call and bytes of weights read per second. The benchmark
+//! reports the best of five runs of many calls. Together the weights for all shapes exceed
+//! cache capacity, as in a decoder step that runs the LSTM, the joint, and then the LSTM
+//! again.
 
 use std::time::Instant;
 

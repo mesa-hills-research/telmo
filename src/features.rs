@@ -1,9 +1,13 @@
-//! Log-mel features as Parakeet's front end computes them.
+//! Parakeet's log-mel features.
 //!
-//! Pre-emphasis 0.97, a centered STFT with zero padding (FFT of 512, a 400-sample symmetric Hann
-//! window centered in it, hop 160), the power spectrum, 128 Slaney-normalized mel filters from 0
-//! to 8 kHz, `ln(x + 2^-24)`, then each mel bin normalized to zero mean and unit standard deviation
-//! over the utterance (standard deviation with n - 1, plus 1e-5).
+//! After pre-emphasis (0.97), the front end computes a centered STFT with zero padding and a
+//! hop of 160 samples. Each 512-point FFT uses a centered 400-sample symmetric Hann window.
+//! The front end applies 128 Slaney-normalized mel filters from 0 to 8 kHz to the power
+//! spectrum, then takes `ln(x + 2^-24)`.
+//!
+//! Each mel bin is normalized to zero mean and unit standard deviation over the utterance.
+//! The variance uses `n - 1` as the divisor. The normalization adds `1e-5` to the standard
+//! deviation before dividing.
 
 use std::ops::Range;
 
@@ -91,8 +95,8 @@ impl FrontEnd {
         &self.config
     }
 
-    /// The number of feature frames for `samples` samples (the STFT's frames minus the last,
-    /// which only covers padding).
+    /// Returns the number of feature frames for `samples` samples. The count excludes the
+    /// last STFT frame at the padded end.
     pub fn frames_for(&self, samples: usize) -> usize {
         samples / self.config.hop
     }
@@ -215,14 +219,15 @@ fn normalize(logs: &[f64], n_mels: usize) -> Features {
     }
 }
 
-/// Parakeet's log-mel features of one utterance, computed as its audio comes in.
+/// A stream of Parakeet log-mel features for one utterance.
 ///
-/// [`LogMelStream::push`] takes the utterance's samples in order, in chunks of any size, and
-/// computes each frame once its whole window has arrived, half a window after its center (200
-/// samples or 12.5 ms for Parakeet). [`LogMelStream::finish`] ends the utterance with the same
-/// zero padding as [`FrontEnd::compute`], which brings the count to `samples / hop`. Every
-/// frame equals the offline computation's, bit for bit, and [`LogMelStream::normalize`] over
-/// all frames equals [`FrontEnd::compute`].
+/// [`LogMelStream::push`] takes samples in order, in chunks of any size. It computes each
+/// frame as soon as the whole window arrives. For Parakeet that's half a window (200 samples
+/// or 12.5 ms) past the center.
+///
+/// [`LogMelStream::finish`] adds the same zero padding as [`FrontEnd::compute`] for a total
+/// of `samples / hop` frames. Each frame matches the offline result bit for bit. Calling
+/// [`LogMelStream::normalize`] on all frames gives the same result as [`FrontEnd::compute`].
 #[derive(Debug, Clone)]
 pub struct LogMelStream {
     front_end: FrontEnd,
@@ -307,14 +312,14 @@ impl LogMelStream {
         self.finished
     }
 
-    /// Frame `f`'s log-mel values before normalization, one for each mel bin.
+    /// Returns the log-mel value of each bin in frame `f` before normalization.
     pub fn log_mel(&self, f: usize) -> &[f64] {
         let n = self.front_end.config.n_mels;
         &self.logs[f * n..(f + 1) * n]
     }
 
-    /// The features of `frames`, each mel bin normalized by its mean and standard deviation
-    /// over those frames, as [`FrontEnd::compute`] does over the whole utterance.
+    /// Returns the features of `frames`. Each mel bin uses the mean and standard deviation
+    /// over that range for normalization. [`FrontEnd::compute`] uses the whole utterance.
     ///
     /// Panics if the range isn't within `0..self.frames()` or holds fewer than two frames.
     pub fn normalize(&self, frames: Range<usize>) -> Features {

@@ -1,47 +1,48 @@
-//! Spoken symbols written as characters inside runs of words that read as code, such as "engine
-//! dot rs" for engine.rs, while "a dot on the map" stays as said.
+//! Converts spoken symbols to characters in code. For example, "engine dot rs" becomes
+//! `engine.rs` but "a dot on the map" stays unchanged.
 //!
-//! A run is words and spoken symbols in turn ("source slash engine dot rs"), which may start
-//! with symbols ("dash dash force"). In prose, a function word beside a symbol ends a run there,
-//! and a run is written as one word only when something shows it's code: a listed path, a file
-//! extension or a domain after a dot, the shape of a flag or of a path from the home or current
-//! folder, two symbols or more, a symbol name rare in prose (underscore, hyphen), a word the
-//! model already wrote as code, or a word beside the run that names a file, a folder or a flag.
+//! A run alternates words and spoken symbols ("source slash engine dot rs"). It can start
+//! with symbols ("dash dash force"). In prose a function word next to a symbol ends the run.
+//! Telmo joins a run into one word only if it finds evidence of code.
+//!
+//! A run qualifies if it matches a listed path or looks like a flag or a path relative to the
+//! home or current folder. A dot before a file extension or domain also qualifies. Other
+//! signs are two or more symbols, a symbol name rare in prose (underscore, hyphen), or a word
+//! already written as code. A neighbouring word can also identify a file, folder, or flag.
 
 use std::ops::Range;
 
 use crate::paths::{Paths, Snap};
 use crate::tokenizer::Tokenizer;
 
-/// Writes spoken symbols ("slash", "dot", "underscore") as characters inside runs of words that
-/// read as code, such as a path, a file name, an identifier, a flag or a URL, and leaves them
-/// as words in prose.
+/// Rules for writing spoken symbols ("slash", "dot", "underscore") as characters in paths,
+/// file names, identifiers, flags, and URLs. Symbols stay as words in prose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Symbols {
     code: bool,
 }
 
 impl Symbols {
-    /// The spoken symbols of a language given as an ISO 639-1 code, with or without a region,
-    /// or none if Telmo has none for it. English is the only one so far.
+    /// Returns the rules for an ISO 639-1 code with or without a region. Returns `None` for
+    /// unsupported languages. Only English is supported so far.
     pub fn for_language(code: &str) -> Option<Symbols> {
         let language = code.split(['-', '_']).next()?.to_ascii_lowercase();
         (language == "en").then_some(Symbols { code: false })
     }
 
-    /// The same symbols for text that goes into a terminal or a code editor, where every run of
-    /// words joined by spoken symbols is code, as in "self dot name" for self.name.
+    /// Adapts the rules for a terminal or code editor. Every run counts as code, so "self dot
+    /// name" becomes `self.name`.
     pub fn for_code(self) -> Symbols {
         Symbols { code: true }
     }
 
-    /// Whether every run is taken for code.
+    /// Returns whether every run counts as code.
     pub fn is_for_code(&self) -> bool {
         self.code
     }
 
-    /// `text` with the spoken symbols of its code-like runs written as characters, and each run
-    /// that spells one of `paths` written as that path, its words separated by single spaces.
+    /// Converts spoken symbols to characters in code and uses the listed spelling for matches
+    /// in `paths`. Returns the text with single spaces between words.
     pub fn write(&self, text: &str, paths: Option<&Paths>) -> String {
         let words: Vec<&str> = text.split_whitespace().collect();
         let joins = self.plan(&words, false, paths);
@@ -56,8 +57,8 @@ impl Symbols {
         out.join(" ")
     }
 
-    /// The runs of `words` to write as one word each, in order. With `hesitations_go`, a
-    /// hesitation ("um") inside a run goes with it.
+    /// Returns the runs of `words` to join into single words in order. With `hesitations_go`,
+    /// joining also removes hesitations like "um" inside each run.
     pub(crate) fn plan(
         &self,
         words: &[&str],
@@ -96,9 +97,9 @@ impl Symbols {
         joins
     }
 
-    /// The first of `words` that may still join the words after the last of them, if a run with
-    /// a symbol in it could still go on past the last, or none. With `hesitations_go`, a
-    /// hesitation inside the run doesn't end it.
+    /// Finds the first word of a run containing a symbol that could continue beyond `words`.
+    /// Returns `None` if no run can continue. With `hesitations_go`, hesitations do not break
+    /// a run.
     pub(crate) fn open_from(&self, words: &[&str], hesitations_go: bool) -> Option<usize> {
         let els = elements(words, hesitations_go, &[]);
         let last = els.last()?;
@@ -129,10 +130,10 @@ impl Symbols {
         symbol.then_some(els[k].words.start)
     }
 
-    /// The parts of `run` that may join. A word of code that starts with symbols ("dash dash
-    /// force", "dash v", "tilde slash") starts a part of its own, and in prose a function word
-    /// beside a symbol ("a dot on", "and slash or") ends one, the symbol staying a word or
-    /// starting the next part.
+    /// Splits `run` into parts that can each form one word. Leading symbols in code ("dash
+    /// dash force", "dash v", "tilde slash") start a new part. In prose a function word
+    /// beside a symbol ("a dot on", "and slash or") ends a part. The symbol stays a word or
+    /// starts the next part.
     fn split(&self, els: &[El], run: &Run, words: &[&str]) -> Vec<Run> {
         let function = |a: usize| !self.code && els[a].is_function();
         // A single letter after a dash is a flag before a word naming one, even "a" or "i"
@@ -231,8 +232,8 @@ pub(crate) fn rewrite<T: Clone>(
     out
 }
 
-/// Whether `word`, as written in a transcript, reads as code: a path, a file name, an
-/// identifier with an underscore, a flag or a module path, which the cleanup keeps.
+/// Checks whether cleanup should preserve `word` as code. This covers paths, file names,
+/// identifiers with underscores, flags, and module paths.
 pub(crate) fn is_code_word(word: &str) -> bool {
     let (_, core, _) = split_word(word);
     let letter = |s: &str| s.chars().next().is_some_and(char::is_alphanumeric);
@@ -267,8 +268,8 @@ const MODIFIERS: [(&str, usize, Option<&str>); 4] = [
     ("triple", 3, None),
 ];
 
-/// Function words, which leave a symbol beside them as prose ("a dot on", "and slash or", "dash
-/// of salt").
+/// Function words that keep adjacent symbols as prose ("a dot on", "and slash or", "dash of
+/// salt").
 const FUNCTION: &str = "a an the this that these those my your his her its our their me him us
 them i you he she it we they and or but nor so yet if then than because as of in on at to for
 from by with without into onto over under about above below between through during before after
@@ -278,14 +279,14 @@ he's she's i'd you'd he'd she'd we'd they'd i'll you'll we'll they'll i've you'v
 let's there here what which who whom whose when where why how all any some each every both either
 neither such very just also too only even";
 
-/// File extensions, which make code of a dot before them ("engine dot rs").
+/// File extensions that turn a preceding "dot" into code ("engine dot rs").
 const EXTENSIONS: &str = "rs py js ts tsx jsx mjs cjs md mdx toml json jsonl yaml yml txt sh bash
 zsh fish ps1 bat c h cc cpp cxx hpp hh go java kt kts swift rb php pl lua zig dart vue svelte astro
 html htm css scss sass less sql lock xml csv tsv log ini cfg conf env wav mp3 flac ogg m4a mp4 mov
 webm png jpg jpeg gif svg webp ico pdf zip tar gz tgz xz zst bz2 ipynb proto wasm so dll dylib exe
 bin gradle cmake mk tf hcl nix vim patch diff pem crt gguf safetensors onnx pack";
 
-/// Top-level domains, which make code of a dot before them between words ("example dot com").
+/// Top-level domains that turn "dot" between words into code ("example dot com").
 const DOMAINS: &str = "com org net io dev ai app co uk us edu gov me xyz info biz tv fm ly gg";
 
 /// Names written after a leading dot ("dot gitignore").
@@ -293,7 +294,7 @@ const DOTFILES: &str = "gitignore gitattributes gitmodules github git env envrc 
 config ssh bashrc zshrc profile npmrc nvmrc editorconfig dockerignore prettierrc eslintrc cache
 local";
 
-/// Words beside a run that say it names a file, a folder or a flag ("the source slash engine
+/// Words beside a run that say it names a file, a folder, or a flag ("the source slash engine
 /// file").
 const CUES: &str = "file files folder folders directory directories dir path paths module
 crate package repo repository url link domain website site address branch flag flags option
@@ -303,7 +304,7 @@ options parameter parameters argument arguments switch extension script command"
 const FLAG_CUES: &str = "flag flags option options parameter parameters argument arguments switch
 command";
 
-/// Numbers said as words, which a joined run writes as digits.
+/// Number names to convert to digits when joining a run.
 const NUMBERS: [&str; 20] = [
     "zero",
     "one",
@@ -327,7 +328,7 @@ const NUMBERS: [&str; 20] = [
     "nineteen",
 ];
 
-/// Quote marks and brackets, which a run keeps around it.
+/// Quote marks and brackets to preserve around a run.
 const QUOTES: [char; 14] = [
     '"', '\'', '“', '”', '„', '‟', '‘', '’', '‚', '‛', '«', '»', '‹', '›',
 ];
@@ -342,7 +343,7 @@ fn bare(word: &str) -> String {
     split_word(word).1.to_lowercase()
 }
 
-/// `word`'s quotes and brackets before, its core, and its quotes, brackets and sentence
+/// `word`'s quotes and brackets before, its core, and its quotes, brackets, and sentence
 /// punctuation after.
 pub(crate) fn split_word(word: &str) -> (&str, &str, &str) {
     let lead = |c: char| QUOTES.contains(&c) || BRACKETS.contains(&c);
@@ -360,8 +361,8 @@ fn symbol(bare: &str) -> Option<(&'static str, bool)> {
         .map(|&(_, chars, strong)| (chars, strong))
 }
 
-/// The spoken symbol that starts at word `i` of `words`, with its characters and the words it
-/// takes, one or two ("forward slash", "double colon").
+/// Returns the characters for a spoken symbol starting at word `i` and the number of words it
+/// takes. A symbol can take one or two words ("forward slash", "double colon").
 pub(crate) fn spoken_symbol(words: &[&str], i: usize) -> Option<(String, usize)> {
     spoken_symbol_strength(words, i).map(|(chars, _, taken)| (chars, taken))
 }
@@ -388,7 +389,7 @@ fn spoken_symbol_strength(words: &[&str], i: usize) -> Option<(String, bool, usi
     symbol(&name).map(|(chars, strong)| (chars.to_string(), strong, 1))
 }
 
-/// Whether a word is a hesitation sound, which goes with the run it's in.
+/// Checks for a hesitation sound that can be removed when joining a run.
 pub(crate) fn is_hesitation(core: &str) -> bool {
     crate::fillers::is_hesitation(core, None)
 }
@@ -448,7 +449,7 @@ enum Kind {
     Symbol(String, bool),
     /// A hesitation that goes with the run it's in.
     Hesitation,
-    /// Punctuation alone, which ends a run.
+    /// Standalone punctuation ends the run.
     Other,
 }
 
@@ -463,7 +464,7 @@ struct El {
     ends_word: bool,
     /// The core as written, for an atom.
     text: String,
-    /// Whether a run may go on before it and after it, which punctuation stops.
+    /// Whether the run can continue on each side. Punctuation stops it.
     open_before: bool,
     open_after: bool,
     /// Whether it's single letters spelled out ("S R C").
@@ -579,8 +580,8 @@ fn elements(words: &[&str], hesitations_go: bool, snaps: &[Snap]) -> Vec<El> {
     merge_letters(out)
 }
 
-/// Whether `core` split into `chars` because of a symbol name inside it ("dash-dash"), rather
-/// than code the model wrote ("api.py"), which stays one atom.
+/// Checks whether `chars` came from a symbol name within `core` ("dash-dash"). Code already
+/// written by the model ("api.py") stays one atom.
 fn symbol_name_part(core: &str, chars: &str) -> bool {
     (core.split('-')).any(|p| symbol(&p.to_lowercase()).is_some_and(|(c, _)| c == chars))
 }
@@ -625,9 +626,9 @@ struct Group {
 }
 
 impl Group {
-    /// Whether it starts a word of code before `next`, which never joins the word before, as a
-    /// flag does ("dash dash force", "dash v") and a path from the home, current or parent folder
-    /// ("tilde slash", "dot slash", "dot dot slash").
+    /// Checks whether the group starts a new token before `next` instead of joining the
+    /// previous word. This covers flags ("dash dash force", "dash v") and paths relative to
+    /// the home, current, or parent folder ("tilde slash", "dot slash", "dot dot slash").
     fn starts_token(&self, next: &El) -> bool {
         let c = self.chars.as_str();
         c.starts_with("--")
@@ -637,15 +638,15 @@ impl Group {
             || c.starts_with("../")
     }
 
-    /// Whether it starts a long flag, inside which words join whatever they are ("dash dash
+    /// Checks whether the group starts a long flag. All words can join inside one ("dash dash
     /// force dash with dash lease").
     fn starts_flag(&self) -> bool {
         self.chars.starts_with("--")
     }
 }
 
-/// Words and symbols said in turn, an optional group of symbols first: [group] atom (group
-/// atom)...
+/// A sequence of alternating words and symbols with an optional leading symbol group. The
+/// pattern is `[group] atom (group atom)...`.
 #[derive(Debug, Clone)]
 struct Run {
     prefix: Option<Group>,
@@ -655,8 +656,8 @@ struct Run {
     groups: Vec<Group>,
 }
 
-/// The longest runs of atoms and symbols in turn with at least one symbol, where nothing but
-/// hesitations comes between and punctuation stops them.
+/// Finds maximal runs of alternating atoms and symbols with at least one symbol. Only
+/// hesitations can intervene. Punctuation ends a run.
 fn candidates(els: &[El]) -> Vec<Run> {
     let mut runs = Vec::new();
     let mut i = 0;
@@ -757,7 +758,7 @@ fn atom_at(els: &[El], i: &mut usize, after_symbol: bool) -> Option<usize> {
     Some(k)
 }
 
-/// Whether a part of a run reads as code in prose.
+/// Checks whether part of a run qualifies as code in prose.
 fn evidence(els: &[El], run: &Run, words: &[&str]) -> bool {
     let atom = |a: usize| els[a].bare();
     let last = *run.atoms.last().expect("a run has an atom");
@@ -778,7 +779,7 @@ fn evidence(els: &[El], run: &Run, words: &[&str]) -> bool {
             // A long flag, or a short one ("dash dash force", "dash v").
             "--" => return true,
             "-" if els[first].text.chars().count() == 1 => return true,
-            // A path from the home, current or parent folder.
+            // A path from the home, current, or parent folder.
             c if c.starts_with("~/") || c.starts_with("./") || c.starts_with("../") => {
                 return true;
             }
@@ -799,7 +800,7 @@ fn evidence(els: &[El], run: &Run, words: &[&str]) -> bool {
     }
     for (k, g) in run.groups.iter().enumerate() {
         let next = run.atoms[k + 1];
-        // A name rare in prose ("lead underscore system"), a URL's scheme or a port.
+        // A name rare in prose ("lead underscore system"), a URL's scheme, or a port.
         if g.strong
             || g.chars == "://"
             || g.chars == ":" && els[next].text.chars().all(|c| c.is_ascii_digit())
@@ -811,7 +812,7 @@ fn evidence(els: &[El], run: &Run, words: &[&str]) -> bool {
     if run.atoms.iter().any(|&a| reads_as_code(&els[a].text)) {
         return true;
     }
-    // A word beside it that names a file, a folder or a flag.
+    // A word beside it that names a file, a folder, or a flag.
     let start =
         (run.prefix.as_ref()).map_or(els[first].words.start, |p| els[p.els.start].words.start);
     let end = els[last].words.end;
@@ -822,7 +823,7 @@ fn evidence(els: &[El], run: &Run, words: &[&str]) -> bool {
 }
 
 /// Whether `text` has a character of code between letters or digits, as in "engine.rs",
-/// "snake_case" or "std::fs", other than the dots of initials ("U.S").
+/// "snake_case", or "std::fs", other than the dots of initials ("U.S").
 fn reads_as_code(text: &str) -> bool {
     if text.contains(['/', '\\', '_']) || text.contains("::") {
         return text.chars().any(char::is_alphanumeric);

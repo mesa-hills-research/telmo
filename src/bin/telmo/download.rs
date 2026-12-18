@@ -11,9 +11,9 @@ use crate::sha256;
 /// How long a connection may send nothing before the download gives up.
 pub const STALL: Duration = Duration::from_secs(30);
 
-/// A client that names Telmo and its version, follows redirects, uses the proxy that
-/// `ALL_PROXY`, `HTTPS_PROXY` and `NO_PROXY` describe, and gives up on a lookup, a connection or
-/// a read or write that takes longer than `stall`.
+/// Builds an HTTP client that identifies Telmo and its version. It follows redirects and uses
+/// the proxy settings in `ALL_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`. Each lookup, connection,
+/// read, or write times out after `stall`.
 pub fn agent(stall: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .user_agent(concat!("telmo/", env!("CARGO_PKG_VERSION")))
@@ -28,25 +28,25 @@ pub fn agent(stall: Duration) -> ureq::Agent {
 
 #[derive(Debug, PartialEq)]
 pub enum Error {
-    /// The download failed. `retry` says whether running it again may get past it, as after a
-    /// dropped connection, and resume it.
+    /// The download failed. `retry` indicates whether another attempt might resume it, for
+    /// example after a dropped connection.
     Failed { reason: String, retry: bool },
-    /// The file couldn't be read or written, as the message says.
+    /// A file read or write failed. The message gives the reason.
     File(String),
     /// The file didn't match its SHA-256 and was deleted.
     Checksum,
 }
 
-/// How many times a download that stopped after receiving something resumes in the same run.
+/// The maximum number of retries in one run after a download makes progress and stops.
 const RESUMES: u32 = 5;
 
-/// The wait before the first of those resumes, which grows by as much before each one after it.
+/// The initial retry delay. Each retry adds this much to the next delay.
 const RESUME_DELAY: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1000 });
 
-/// Makes `path` the file at `url`, `size` bytes with the SHA-256 `sha256` in hex. A shorter file
-/// is resumed from where it ends, and a file of the right size is only checked. A download that
-/// stops after receiving something resumes a few times. A file that doesn't match is deleted.
-/// Progress shows while it downloads when stderr is a terminal.
+/// Downloads `url` to `path` and checks the result against `size` in bytes and `sha256` in
+/// hex. Resumes shorter files and only checks files of the expected size. An interrupted
+/// download gets a few retries if it made progress. A checksum mismatch deletes the file.
+/// Progress appears when stderr is a terminal.
 pub fn fetch(
     agent: &ureq::Agent,
     url: &str,
@@ -90,9 +90,9 @@ pub fn fetch(
 
 type Response = ureq::http::Response<ureq::Body>;
 
-/// Gets what `path` is missing. A partial file is resumed with a Range request. When the server
-/// sends the whole file instead, it goes into a replacement, which takes the partial's place
-/// only once it holds more of the file, so a failure never loses what the partial had.
+/// Resumes a partial download at `path` with a Range request. If the server sends the whole
+/// file, the download goes to a separate file. It replaces the partial file only after it has
+/// more data, so a failed download preserves earlier progress.
 fn download(agent: &ureq::Agent, url: &str, path: &Path, size: u64) -> Result<(), Error> {
     let have = fs::metadata(path).map_or(0, |m| m.len());
     // A file longer than it should be can't be resumed.
@@ -138,8 +138,8 @@ fn download(agent: &ureq::Agent, url: &str, path: &Path, size: u64) -> Result<()
     }
 }
 
-/// Receives the whole file from a 200 response into `into`, which becomes `path` (if it isn't
-/// already) once it holds more than `path` does.
+/// Writes the complete file from a 200 response to `into`. If `into` differs from `path`, it
+/// replaces `path` once it contains more data.
 fn receive_whole(response: Response, path: &Path, into: &Path, size: u64) -> Result<(), Error> {
     if response.status() != 200 {
         return Err(status_error(&response));
@@ -168,7 +168,8 @@ fn receive_whole(response: Response, path: &Path, into: &Path, size: u64) -> Res
     result
 }
 
-/// Writes the body of `response` to `file`, which already holds `start` of the `size` bytes.
+/// Writes the body of `response` to `file`. The file already contains `start` of the expected
+/// `size` bytes.
 fn receive(
     response: Response,
     mut file: File,
@@ -227,7 +228,7 @@ fn content_length(response: &Response) -> Option<u64> {
     header(response, "Content-Length")?.parse().ok()
 }
 
-/// `(FIRST, LAST, SIZE)` from a 206 response's `Content-Range: bytes FIRST-LAST/SIZE`.
+/// Parses `(FIRST, LAST, SIZE)` from a 206 response's `Content-Range: bytes FIRST-LAST/SIZE`.
 fn content_range(response: &Response) -> Option<(u64, u64, u64)> {
     let (range, size) = header(response, "Content-Range")?
         .strip_prefix("bytes ")?
@@ -236,7 +237,7 @@ fn content_range(response: &Response) -> Option<(u64, u64, u64)> {
     Some((first.parse().ok()?, last.parse().ok()?, size.parse().ok()?))
 }
 
-/// What went wrong in a request, in words for a message, and whether running it again may help.
+/// Returns a message describing the request failure and whether a retry might help.
 fn failed(e: ureq::Error) -> Error {
     use io::ErrorKind::*;
     use ureq::Error::*;
@@ -343,8 +344,8 @@ mod tests {
         Status(u16),
     }
 
-    /// A local HTTP server for `body`, which answers its requests as `replies` say and records
-    /// each request's Range header.
+    /// A local HTTP server for `body`. It responds according to `replies` and records each
+    /// request's Range header.
     struct Server {
         url: String,
         ranges: thread::JoinHandle<Vec<Option<String>>>,

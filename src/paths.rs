@@ -16,15 +16,15 @@ use crate::symbols;
 /// How much of a tree [`Paths::scan`] lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PathLimits {
-    /// The most names to list, files and folders together. The walk goes breadth first, so a
-    /// larger tree keeps its shallow names.
+    /// Maximum number of files and folders combined. The scan visits shallower paths first in
+    /// breadth-first order.
     pub max_entries: usize,
-    /// The most folders below the root to go into.
+    /// Maximum directory depth below the root.
     pub max_depth: usize,
-    /// Whether to list hidden folders other than `.git`, which is always left out. Hidden files
-    /// such as `.gitignore` are listed either way.
+    /// Whether to list hidden folders. The scan always skips `.git` and includes hidden files
+    /// like `.gitignore`.
     pub hidden_folders: bool,
-    /// Whether to leave out what `.gitignore` files ignore.
+    /// Whether to respect `.gitignore` files.
     pub gitignore: bool,
 }
 
@@ -39,7 +39,7 @@ impl Default for PathLimits {
     }
 }
 
-/// The relative paths of files and folders that dictated paths snap to.
+/// Relative file and folder paths for matching dictated paths.
 #[derive(Clone, Default)]
 pub struct Paths {
     entries: Vec<Entry>,
@@ -65,15 +65,14 @@ impl fmt::Debug for Paths {
     }
 }
 
-/// A folder the walk has yet to list, with its path from the root, its depth and the ignore
+/// A folder the walk has yet to list, with its path from the root, its depth, and the ignore
 /// files that apply in it.
 type Pending = (PathBuf, String, usize, Vec<usize>);
 
 impl Paths {
-    /// The names of the files and folders under `root`, breadth first, as far as `limits` go.
-    /// Unless `limits` say otherwise, what a `.gitignore` file ignores is left out, and so are
-    /// hidden folders. Symlinks are listed and never followed, and names that aren't UTF-8 are
-    /// left out.
+    /// Lists files and folders under `root` in breadth-first order up to `limits`. By default
+    /// the scan skips hidden folders and entries excluded by `.gitignore`. It skips non-UTF-8
+    /// names and lists symlinks without following them.
     pub fn scan(root: &Path, limits: &PathLimits) -> Result<Paths> {
         let top = std::fs::read_dir(root).map_err(|e| Error::io(root, e))?;
         let mut paths = Paths {
@@ -145,8 +144,8 @@ impl Paths {
         Ok(paths)
     }
 
-    /// The paths given, each relative with `/` between components, such as an editor's list of
-    /// open files or the output of `git ls-files`. The folders they're in are added.
+    /// Builds a list from relative paths with `/` between components. The paths can come from
+    /// an editor's open files or from `git ls-files`. Adds the containing folders.
     pub fn from_list<I, S>(list: I) -> Paths
     where
         I: IntoIterator<Item = S>,
@@ -182,7 +181,7 @@ impl Paths {
         self.entries.push(Entry { path, folder });
     }
 
-    /// The files and folders listed.
+    /// Returns the number of files and folders listed.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -191,21 +190,21 @@ impl Paths {
         self.entries.is_empty()
     }
 
-    /// Whether every name under the root was listed, which a limit or an unreadable folder
-    /// stops.
+    /// Returns whether the scan listed every name under the root. A limit or an unreadable
+    /// folder can leave the list incomplete.
     pub fn is_complete(&self) -> bool {
         self.complete
     }
 
-    /// Each path, folders included, as listed.
+    /// Iterates over the listed paths, including folders.
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|e| e.path.as_str())
     }
 
-    /// The parts of names worth favouring while decoding, most used first, each of three letters
-    /// or more and spelled as most names spell it, for [`crate::SpecialWords::add_code_word`].
-    /// Parts are split at `.`, `_`, `-`, spaces, a change of case and a change between letters
-    /// and digits.
+    /// Returns name parts of at least three letters for
+    /// [`crate::SpecialWords::add_code_word`]. The most frequent parts come first and each
+    /// uses its most common spelling. Names split at `.`, `_`, `-`, spaces, changes of case,
+    /// and transitions between letters and digits.
     pub fn words(&self) -> Vec<String> {
         let mut counts: HashMap<String, (usize, HashMap<String, usize>)> = HashMap::new();
         for entry in &self.entries {
@@ -232,10 +231,10 @@ impl Paths {
         words.into_iter().map(|(_, w)| w).collect()
     }
 
-    /// The stretches of `words` that spell a listed path or the end of one, each with the path's
-    /// spelling. A stretch has a spoken symbol in it ("engine dot rs") or comes before a spoken
-    /// slash ("source" before "slash biasing"). With `hesitations_go`, a hesitation inside one
-    /// goes with it.
+    /// Finds spans of `words` that match a listed path or its suffix and returns the listed
+    /// spelling. A span must contain a spoken symbol ("engine dot rs") or precede a spoken
+    /// slash ("source" before "slash biasing"). With `hesitations_go`, the replacement
+    /// removes hesitations within the span.
     pub(crate) fn snap(&self, words: &[&str], hesitations_go: bool) -> Vec<Snap> {
         if self.entries.is_empty() {
             return Vec::new();
@@ -394,8 +393,9 @@ fn letters(text: &str) -> String {
         .collect()
 }
 
-/// The parts of a name, split at what isn't a letter or digit, a change from lower to upper
-/// case, and a change between letters and digits ("SpecialWords" gives "Special" and "Words").
+/// Splits a name at non-alphanumeric characters, transitions from lowercase to uppercase, and
+/// transitions between letters and digits. For example, "SpecialWords" gives "Special" and
+/// "Words".
 fn pieces(name: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = None;
@@ -501,10 +501,11 @@ fn heard(words: &[&str], hesitations_go: bool) -> Vec<Heard> {
 /// Plain words a path's name may have in a row, as in "zero zero one two underscore init".
 const REACH: usize = 5;
 
-/// The stretches of `heard` worth matching. Each ends with a word, starts with a word or a dot,
-/// never crosses punctuation, and has a spoken symbol in it or comes before a spoken slash, with
-/// at most [`REACH`] words in a row without a symbol. Symbols a model wrote inside a word don't
-/// count, so "telmo 0.2.0" never becomes telmo-0.2.0.
+/// Finds candidate spans of `heard`. Each starts with a word or dot, ends with a word, and
+/// stops at punctuation. At most [`REACH`] consecutive words may occur without a symbol.
+///
+/// A span must contain a spoken symbol or precede a spoken slash. Symbols the model wrote
+/// inside a word do not count, so "telmo 0.2.0" never becomes telmo-0.2.0.
 fn windows(heard: &[Heard]) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let is_word = |k: usize| matches!(heard[k].kind, Kind::Word(_));
@@ -537,8 +538,8 @@ fn windows(heard: &[Heard]) -> Vec<Range<usize>> {
     out
 }
 
-/// A way to spell heard elements in a name: the elements it takes, its letters and digits in
-/// lower case, and whether it comes from the table of spoken words.
+/// A possible spelling in a name. Stores the number of spoken elements consumed, the
+/// lowercase letters and digits, and whether the spelling came from the spoken word table.
 type Spelling = (usize, String, bool);
 
 /// For each heard element, the ways it and the words after it may be spelled in a name.
@@ -604,7 +605,7 @@ fn name_keys(part: &[Heard], options: &[Vec<Spelling>], from: usize) -> Vec<Stri
 
 /// How `part` spells `path`, from its start to its end, if it does. Each symbol stands for its
 /// characters in the path, and each word for letters and digits of it. `/` and `.` must be said,
-/// and `_`, `-` and the like may be left out.
+/// and `_`, `-`, and the like may be left out.
 fn align(part: &[Heard], options: &[Vec<Spelling>], path: &str) -> Option<Score> {
     let lower: Vec<char> = path.chars().flat_map(char::to_lowercase).collect();
     let written: Vec<char> = path.chars().collect();

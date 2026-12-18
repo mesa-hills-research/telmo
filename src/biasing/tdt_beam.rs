@@ -1,12 +1,13 @@
-//! Beam search over a token-and-duration transducer's outputs that favours special words. It
-//! reads the networks only through [`TdtNetwork`], so its rules are tested with scripted
-//! scores.
+//! Beam search for a token-and-duration transducer. It favours special words and accesses the
+//! networks only through [`TdtNetwork`], so tests can supply scripted scores.
 //!
-//! A search state is the text with everything that decides its future, namely the frame the next
-//! joint step reads, the tokens emitted on that frame and the state of the special-word matcher.
-//! States that are equal merge, keeping the better score, and the best `beam` survive each step.
-//! The score of a hypothesis that can still emit holds the provisional bonus of a special word
-//! under way. A hypothesis that reaches the end of the audio takes its final score at once.
+//! A state records the text, the next frame for the joint network, the tokens emitted on that
+//! frame, and the state of the special-word matcher. Each step merges identical states at the
+//! better score and keeps the best `beam` states.
+//!
+//! While a hypothesis can still emit tokens, its score includes a provisional bonus for any
+//! special word in progress. Its score becomes final as soon as it reaches the end of the
+//! audio.
 
 use super::{Compiled, MatchState, Matcher};
 use crate::parakeet::Token;
@@ -130,14 +131,15 @@ fn land(
     }
 }
 
-/// Decodes the encoder frames `start.frame..frames` with a beam search of `words.boost.beam`
-/// hypotheses that favours `words`. Each hypothesis expands to the blank and to the `beam`
-/// tokens whose best landing scores highest, each with every duration. A landing's score holds
-/// the logit, the change in bonus, the duration and, for a landing at the end of the audio, the
-/// bonus of an unfinished word given back.
-/// Returns the tokens of the hypothesis with the best final score per token, as NVIDIA's NeMo
-/// chooses, since a path that skips speech with long blanks can score as well as the right text.
-/// Token frames count from the same origin as `start.frame`.
+/// Decodes encoder frames `start.frame..frames` with a beam of `words.boost.beam` hypotheses.
+/// The search favours `words`. Each hypothesis expands to the blank and the best `beam`
+/// tokens at every duration. The best duration determines a token's rank. Its score includes
+/// the logit, the change in bonus, and the duration score. A duration that reaches the end of
+/// the audio also forfeits the bonus for an unfinished word.
+///
+/// Returns the tokens with the best final score per token, as NVIDIA's NeMo does. Without
+/// length normalization a path that skips speech with long blanks can score as well as the
+/// correct text. Token frames use the same origin as `start.frame`.
 pub(crate) fn beam_search(
     net: &mut impl TdtNetwork,
     shape: &Shape,
@@ -235,7 +237,7 @@ pub(crate) fn beam_search(
                 };
                 *best = best.max(dl);
             }
-            // The best tokens by the score of their best landing (logit, change in bonus and
+            // The best tokens by the score of their best landing (logit, change in bonus, and
             // duration, and the final take-back for a landing at the end). A token that neither
             // continues nor starts a special word changes the bonus by one of two amounts and
             // has nothing to take back, and the matcher lists the rest.
@@ -428,7 +430,7 @@ mod tests {
             .collect()
     }
 
-    /// Sets a token's logit and the durations' logits (for 0, 1 and 2 frames).
+    /// Sets a token's logit and the durations' logits (for 0, 1, and 2 frames).
     fn set(row: &mut [f32], token: u32, logit: f32, durations: [f32; 3]) {
         row[token as usize] = logit;
         row[VOCAB..].copy_from_slice(&durations);

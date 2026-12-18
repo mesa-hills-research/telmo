@@ -1,8 +1,18 @@
 # Granite Speech 5.0 470M TurboCTC goldens
 
-Reference outputs of IBM's Granite Speech 5.0 470M TurboCTC for five LibriSpeech clips and one Japanese FLEURS clip, saved from transformers' `GraniteSpeech5ForCTC` on the CPU in float32. Each clip has a safetensors file with the features, the outputs of encoder blocks 0, 1, 7 and 15, the self-conditioning injection after block 7, the CTC argmax of every frame with its logit, the full logits of two frames and the tokens. The 40 s clip and the FLEURS clip keep fewer tensors, as `manifest.json` lists. `tokenizer-vectors.json` holds decoded text for every token id and for 400 random id sequences.
+The reference outputs for IBM's Granite Speech 5.0 470M TurboCTC come from `GraniteSpeech5ForCTC` in transformers. The model ran on the CPU in float32 on five LibriSpeech clips and one Japanese FLEURS clip. The LibriSpeech WAV files are in `../parakeet-tdt-0.6b-v3/`.
 
-The LibriSpeech audio is the WAVs of `../parakeet-tdt-0.6b-v3/`. `manifest.json` lists the clips, the model revision, the package versions and the commands, and the scripts that made the files are in `../scripts/`.
+Each clip has a safetensors file. The full set of outputs includes:
+
+- Features and outputs of encoder blocks 0, 1, 7, and 15
+- The self-conditioning injection after block 7
+- The CTC argmax and corresponding logit for each frame
+- All logits for two frames
+- Tokens
+
+The 40 s clip and the FLEURS clip have fewer tensors. `manifest.json` lists the tensors, clips, model revision, package versions, and commands. The scripts that generated the files are in `../scripts/`.
+
+`tokenizer-vectors.json` contains the decoded text for every token ID and for 400 random sequences of IDs.
 
 ## Licences
 

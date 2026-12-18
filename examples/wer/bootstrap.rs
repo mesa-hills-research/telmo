@@ -1,9 +1,9 @@
-//! The paired bootstrap over utterances, which tests whether one system's word error rate
-//! differs from another's on the same test set by more than chance would explain.
+//! A paired bootstrap over utterances. It tests whether the difference between two word error
+//! rates on the same test set is larger than chance would explain.
 //!
-//! Both systems are scored on every utterance. Each resample draws as many utterances as the set
-//! has, with replacement, and computes the difference of the two corpus word error rates on the
-//! draw. The spread of the differences over many resamples gives the interval.
+//! Both systems score every utterance. Each resample draws as many utterances as the original
+//! set contains, with replacement. The difference in corpus word error rates is computed on
+//! each draw. The spread of the differences across many draws gives the interval.
 
 /// Errors and reference words of one utterance, for systems A and B.
 #[derive(Clone, Copy, Debug)]

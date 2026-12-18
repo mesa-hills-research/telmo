@@ -129,7 +129,7 @@ inputs = [
     "Ω ohm K kelvin µ micro μ mu",
 ]
 
-# Every character the tables name, in runs, so each decomposes, reorders and composes in context.
+# Every character the tables name, in runs, so each decomposes, reorders, and composes in context.
 named = sorted(set(decompositions) | set(classes) | {x for p in compositions for x in p})
 named += list(range(0xAC00, 0xAC00 + 600, 7)) + list(range(0x1100, 0x1200))
 for i in range(0, len(named), 24):

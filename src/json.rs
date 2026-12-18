@@ -1,6 +1,6 @@
-//! A small JSON reader for model configs, tokenizers and safetensors headers.
+//! A small JSON reader for model configs, tokenizers, and safetensors headers.
 //!
-//! It follows RFC 8259, keeps object members in their order, refuses duplicate keys and
+//! It follows RFC 8259, keeps object members in their order, refuses duplicate keys, and
 //! limits nesting depth, so a hostile file can't exhaust the stack.
 
 use crate::error::{Error, Result};
@@ -120,7 +120,6 @@ impl Value {
         }
     }
 
-    /// A number value.
     pub fn number(n: impl std::fmt::Display) -> Value {
         Value::Number(n.to_string())
     }
@@ -295,7 +294,7 @@ impl Parser<'_> {
             }
             self.digits();
         }
-        // The slice holds only ASCII digits, signs, '.', 'e' and 'E'.
+        // The slice holds only ASCII digits, signs, '.', 'e', and 'E'.
         let text = std::str::from_utf8(&self.text[start..self.pos]).expect("ASCII");
         Ok(Value::Number(text.to_string()))
     }

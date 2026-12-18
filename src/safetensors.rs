@@ -1,8 +1,8 @@
 //! A reader for safetensors files.
 //!
-//! The header is checked as a whole before any tensor is read. Every tensor must have a known
-//! dtype, a shape whose size matches its byte range, a range inside the data section and aligned
-//! to its element size, and no two ranges may overlap.
+//! The reader checks the entire header before reading any tensor. Each tensor needs a known
+//! dtype and a byte range that matches its shape. Ranges must fit inside the data section,
+//! align to the element size, and never overlap.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};

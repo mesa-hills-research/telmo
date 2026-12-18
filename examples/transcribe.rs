@@ -4,11 +4,13 @@
 //! cargo run --release --example transcribe -- MODEL FILE.wav... [--threads N] [--isa scalar|avx2|avx512|neon] [--precision P] [--steps] [--repeat N]
 //! ```
 //!
-//! MODEL is a pack, a directory holding `model.safetensors`, `config.json` and `tokenizer.json`
-//! of nvidia/parakeet-tdt-0.6b-v3 or ibm-granite/granite-speech-5.0-470m-turboctc, or NVIDIA's
-//! GGUF file of Parakeet with `tokenizer.json` beside it. The
-//! latter two are converted in memory to `--precision` (f32, f16, bf16, int8 or q8_0, f32 by
-//! default). The audio must be 16 kHz.
+//! `MODEL` can be a pack, a Hugging Face checkpoint directory, or NVIDIA's Parakeet GGUF
+//! file with `tokenizer.json` alongside it. The directory must contain `model.safetensors`,
+//! `config.json`, and `tokenizer.json` from nvidia/parakeet-tdt-0.6b-v3 or
+//! ibm-granite/granite-speech-5.0-470m-turboctc.
+//!
+//! The loader converts checkpoints and GGUF files in memory to `--precision` (f32, f16, bf16,
+//! int8, or q8_0). The default is f32. The audio must be 16 kHz.
 
 use std::path::PathBuf;
 use std::process::ExitCode;

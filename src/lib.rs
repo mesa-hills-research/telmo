@@ -1,9 +1,11 @@
-//! Speech recognition on the CPU in pure Rust, with no dependencies.
+//! Speech recognition on the CPU in pure Rust with no dependencies.
 //!
-//! Telmo runs IBM's Granite Speech 5.0 470M TurboCTC (English, French, German, Spanish,
-//! Portuguese, Italian and Japanese), the default, and NVIDIA's Parakeet TDT 0.6B v3 (25
-//! European languages). Their weights aren't part of the crate. Convert a downloaded model once
-//! into a pack with [`pack`] (or the `telmo pack` command), then load it with [`Model::load`].
+//! Telmo defaults to IBM's Granite Speech 5.0 470M TurboCTC. It supports English, French,
+//! German, Spanish, Portuguese, Italian, and Japanese. NVIDIA's Parakeet TDT 0.6B v3 supports
+//! 25 European languages.
+//!
+//! The crate doesn't include model weights. Download a model and convert it once with
+//! [`pack`] or the `telmo pack` command. Load the pack with [`Model::load`].
 //!
 //! ```no_run
 //! use telmo::{Model, Options};
@@ -15,20 +17,21 @@
 //! # Ok::<(), telmo::Error>(())
 //! ```
 //!
-//! The default `download` feature is for the `telmo` command, which downloads models over
-//! HTTPS. Turn it off and the library builds with no dependencies.
+//! The `telmo` command uses the default `download` feature to fetch models over HTTPS.
+//! Disable it to build the library without dependencies.
 //!
 //! ```toml
 //! [dependencies]
 //! telmo = { version = "0.5", default-features = false }
 //! ```
 //!
-//! [`Model::transcribe_biased`] favours a list of [`SpecialWords`], such as names and technical
-//! terms, while it transcribes, and writes their spoken forms ("engine x") as the words.
+//! Use [`Model::transcribe_biased`] to favour names and technical terms in a [`SpecialWords`]
+//! list. It also replaces spoken forms like "engine x" with the corresponding written words.
 //!
-//! Offline transcription is what Telmo does today. Streaming ([`stream`]) is experimental. The
-//! kernels use AVX-512, AVX2 or NEON where the CPU has them and plain Rust elsewhere, unless
-//! [`Options::isa`] or the `TELMO_ISA` environment variable names others.
+//! Offline transcription is ready to use. Streaming ([`stream`]) is experimental. Telmo
+//! selects AVX-512, AVX2, or NEON kernels if the CPU supports them and falls back to plain
+//! Rust. Use [`Options::isa`] or the `TELMO_ISA` environment variable to override this
+//! choice.
 
 pub mod biasing;
 pub mod disfluency;

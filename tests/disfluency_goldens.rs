@@ -1,9 +1,9 @@
-//! Compares the disfluency tagger with tensors saved from the reference implementation
-//! (transformers' `ModernBertForTokenClassification`, each member) on a few sentences, one of
-//! them past the local layers' band, so the attention mask is checked at its edge.
+//! Compares each member of the disfluency tagger with tensors saved from the reference
+//! implementation in transformers (`ModernBertForTokenClassification`). One of the test
+//! sentences exceeds the local layers' attention band to check the mask at its edge.
 //!
-//! The tests need the tagger's export (its checkpoint and goldens), so they are ignored by
-//! default. Run them with
+//! The tests are ignored by default because they need the exported tagger checkpoint and
+//! golden tensors. To run them:
 //!
 //! ```text
 //! DISFLUENCY_TAGGER_DIR=/path/to/export cargo test --release --test disfluency_goldens -- --include-ignored
@@ -16,7 +16,8 @@ use telmo::json::{self, Value};
 use telmo::safetensors::SafeTensors;
 use telmo::{Options, Precision};
 
-/// Relative L2 error allowed for a layer's output, growing with depth, as for Granite.
+/// Returns the allowed relative L2 error for a layer output. The tolerance increases with
+/// depth as it does for Granite.
 fn tolerance(depth: usize) -> f64 {
     1e-4 * (1.0 + depth as f64 / 8.0)
 }

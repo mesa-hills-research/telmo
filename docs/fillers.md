@@ -1,8 +1,7 @@
 # Fillers
 
-Both models write what they hear, hesitations and stutters included. For dictation, a list of
-special words can leave out English fillers, offline and in a stream. The library keeps every
-word unless asked.
+By default both models transcribe every word, including hesitations and stutters. For English
+dictation, enable filler removal on your special words list. This works offline and in a stream.
 
 ```rust
 use telmo::{Fillers, SpecialWords};
@@ -12,108 +11,138 @@ words.set_fillers(Fillers::for_language("en"));
 let text = model.transcribe_biased(&samples, &words)?.text;
 ```
 
-`Fillers::for_language` takes an ISO 639-1 code with or without a region and gives `None` for
-a language Telmo has no rules for, so a caller can pass its dictation language as it is.
-English is the only one so far. The rules would delete real words elsewhere ("um acht Uhr" in
-German). `Fillers::remove` applies the same rules to text. The command takes
-`telmo transcribe --remove-fillers`.
+Pass your dictation language to `Fillers::for_language` as an ISO 639-1 code with or without a
+region. It returns `None` for languages without rules. Only English has rules so far. Applying
+them to other languages could delete real words like "um" in the German "um acht Uhr".
+
+Use `Fillers::remove` to apply the same rules to text or `telmo transcribe --remove-fillers`
+to apply them to a recording.
 
 ## What goes
 
 | Words | Examples |
 |---|---|
-| A hesitation sound, the whole word in lower case or with one capital, and ah in lower case only | um, umm, uh, uhh, uhm, er, erm, ah, hm, hmm, mm, mmm |
-| The first of two copies of a word that can't end a clause, side by side in any case, with a comma or a hesitation between them or nothing | the the, a a, and and, I, I, we we, it's it's, I'm I'm |
+| A hesitation that forms a whole word in lowercase or with one capital. The word "ah" counts only in lowercase. | um, umm, uh, uhh, uhm, er, erm, ah, hm, hmm, mm, mmm |
+| The first of two consecutive copies of a word that can't end a clause. Case doesn't matter. A comma or a hesitation can separate the copies. | the the, a a, and and, I, I, we we, it's it's, I'm I'm |
 
-The words of the second row are a, an, the, and, or, but, I, my, our, your, their, we, they,
-he, she, it's, that's, there's, what's, let's, I'm, we're, they're, you're, he's, she's, I've,
-we've, they've, you've, I'll, we'll, they'll, you'll and it'll. A period, question mark or
-exclamation mark between the copies keeps both.
+The second rule applies to these words:
 
-Punctuation on a removed word goes with it, except a sentence end, which moves to the word
-before ("We go there um. And then" becomes "We go there. And then"). A hesitation set off by
-commas takes the comma before it too when the word before never ends a phrase ("click the, uh,
-little arrow" becomes "click the little arrow"). Those words are a, an, the, my, our, your,
-their, its, and, or and but. After any other word the comma marks a boundary and stays ("Okay,
-um, so" becomes "Okay, so", and "Do we, um, is it necessary?" becomes "Do we, is it
-necessary?"). When the removed word had a capital at the start of a sentence, the next word takes
-it if it's in lower case ("Um, so I think" becomes "So I think"). Other words keep their spelling.
+- a, an, the, and, or, but
+- I, my, our, your, their, we, they, he, she
+- it's, that's, there's, what's, let's, I'm, we're, they're, you're, he's, she's
+- I've, we've, they've, you've, I'll, we'll, they'll, you'll, it'll
+
+Telmo removes punctuation along with the word. A period, question mark, or exclamation mark
+moves to the preceding word instead ("We go there um. And then" becomes "We go there. And
+then"). If a deleted word started a sentence with a capital, Telmo capitalizes the next word
+if it's lowercase ("Um, so I think" becomes "So I think"). Other words keep their spelling.
+
+When commas surround a hesitation, the preceding comma can mark either a pause or a phrase
+boundary:
+
+- A phrase can't end after "a", "an", "the", "my", "our", "your", "their", "its", "and",
+  "or", or "but".
+  Telmo removes the comma ("click the, uh, little arrow" becomes "click the little arrow").
+- After any other word the comma stays. "Okay, um, so" becomes "Okay, so" and "Do we, um, is
+  it necessary?" becomes "Do we, is it necessary?".
 
 ## What stays
 
-- "mm" after a number, as millimetres, and a hesitation in capitals (UM, ER), as an acronym.
-- "Ah" with a capital. It's usually the interjection ("Ah, that's why"), which both models write
-  with a capital even in the middle of a sentence ("to you, Ah, madam"). A hesitation a model
-  writes with a capital, as at the start of a sentence, stays too. That's on purpose, since a
-  hesitation left in costs less than a meant word lost.
-- A quoted word, as a mention ("I often go “Um, so”", "'um'"). That's a word from an opening
-  quote mark to the closing one of its kind, or to the end of the utterance when none comes. A
-  closing mark alone quotes nothing, so "uh'" goes. A straight ' or a ’ standing alone quotes
-  nothing either, though it closes a quote that's open, since a recognizer writes one now and then
-  as noise ("So so ' okay i i might" loses an "i"). Neither does the apostrophe of an elision from
-  a short list ('bout, 'cause, 'cos, 'cuz, 'em, 'kay, 'n, 'neath, 'nother, 'round, 'til, 'tis and
-  'twas) or of a contraction's ending written apart from its word ('s, 'll, 're, 've, 'd, 'm and
-  't, as in "we 'll"), so the "um" in "'cause um" goes too. A straight ' or a ’ right before one
-  of these words is taken for its apostrophe even where it could open a quote, so a quote in
-  straight marks that begins with one ('re um…') isn't kept. Other marks, such as ‘ and ‹, always
-  open a quote.
-- Both copies when a quote mark, bracket or sentence end comes between them, also on a removed
-  hesitation ("I um. I think" becomes "I. I think").
-- Every word of a special word or a spoken form's word, wherever the whole of it occurs ("the
-  the" given as a name). The first word of each also keeps its case.
-- Backchannels and interjections such as mm-hmm, uh-huh, oh and huh.
-- Doubles of words that can end a clause ("chew it, it breaks", "put them in, in a minute") and
-  meant doubles ("had had", "very very", "no no").
-- Repeats of several words, false starts, repairs and words such as "so", "like" or "you know".
+- Telmo keeps "mm" after a number as millimetres and treats a hesitation in all capitals
+  (UM, ER) as an acronym.
+- "Ah" with a capital is usually an interjection ("Ah, that's why"). Both models capitalize
+  it even in mid-sentence ("to you, Ah, madam"). This also preserves a hesitant "Ah" at the
+  start of a sentence or elsewhere. Leaving in a hesitation is preferable to losing an
+  intended word.
+- Both copies stay if a quote mark, bracket, period, question mark, or exclamation mark
+  separates them. This includes punctuation on a deleted hesitation ("I um. I think" becomes
+  "I. I think").
+- Telmo keeps every word of a complete special word or the written form of a spoken entry.
+  For example, you can register "the the" as a name. The first word keeps its case.
+- Backchannels and interjections like mm-hmm, uh-huh, oh, and huh stay.
+- The rules preserve repeated words that can end a clause ("chew it, it breaks", "put them in,
+  in a minute") and intentional repetitions ("had had", "very very", "no no").
+- They also preserve repeated phrases, false starts, repairs, and words like "so", "like", and
+  "you know".
+
+### Quoted words
+
+Telmo treats a quoted word as a mention and keeps it ("I often go “Um, so”", "'um'"). A quote
+runs from the opening mark to a closing mark of the same kind or to the end of the utterance
+if the quote never closes.
+
+A closing mark by itself doesn't protect a word, so Telmo removes "uh'". A standalone ' or ’
+can close a quote but can't open one. Recognizers sometimes insert these marks as noise
+("So so ' okay i i might" loses an "i").
+
+Telmo also treats ' and ’ as apostrophes before these words and endings:
+
+- The elisions 'bout, 'cause, 'cos, 'cuz, 'em, 'kay, 'n, 'neath, 'nother, 'round, 'til, 'tis, and
+  'twas
+- Contraction endings written separately ('s, 'll, 're, 've, 'd, 'm, and 't), as in "we 'll"
+
+For example, Telmo removes "um" in "'cause um". This rule applies even if the apostrophe could
+open a quote, so straight marks in 're um…' don't protect the words. Other opening marks like
+‘ and ‹ always start a quote.
 
 ## In a stream
 
-Each pass leaves out fillers from all its words before any settle, going on from the settled text,
-so tentative text never shows a hesitation that goes, and a quote that began in the settled text
-still keeps its words. A word that a special word of several words may still take in waits to
-settle until the special word is heard whole or something else comes, so its fillers stay with it.
-A word whose fate depends on the next one waits for it, because the last word of a pass never
-settles, and a word followed only by hesitations is the last. When the first copy of a stutter has
-settled, the second goes instead. A sentence end left by a hesitation follows the settled text,
-unless that ends in a comma, and a comma already settled stays even where a hesitation after it
-would take it. A pass often hears the settled words again, and a stream drops those, but a word
-said twice ("no, no") keeps both copies. Each settled word stands for one word of the pass, heard
-on its audio or starting less than 240 ms after it, and any other copy was said again. A word
-heard on its audio that starts it, cut short ("be" for "beep"), stands for it too, so a copy right
-after that was said again.
+Each pass removes fillers before any words settle. Tentative text therefore omits the same
+hesitations. The rules use the settled text as context, so a quote that started there still
+protects its words.
 
-An utterance goes on from the last words the one before it settled, so a stutter split by a pause
-loses its second copy ("to design the" then "the product"), unless a sentence end comes between
-them. A quote the earlier utterance left open doesn't go on. When the earlier utterance's sentence
-end turns out to go on with the next words, a copy of its last word that opens them goes with the
-mark ("and." then "and then" gives "and then").
+A word that might be part of a longer special word stays tentative until the model hears the
+whole expression or something else. This protects any fillers in the expression. The last
+word of an intermediate pass never settles, even if hesitations follow it. That gives the
+rules time to see the next word before deciding whether to remove it.
+
+Settled text can't change. If the first copy of a stutter has settled, Telmo removes the
+second instead. A sentence-ending mark from a deleted hesitation follows the settled text
+unless that text ends in a comma. A settled comma stays even if the next hesitation would
+normally cause its removal.
+
+A later pass can transcribe settled words again. Telmo discards these but keeps both copies
+when the speaker repeats a word like "no, no". Each settled word matches just one word in the
+later pass. Its audio must overlap the settled word's audio or start less than 240 ms after it.
+A partial match on the same audio ("be" for "beep") counts too. A copy immediately after that
+match is a repetition by the speaker.
+
+The rules carry the last settled words into the next utterance but not open quotes. If a pause
+splits a stutter ("to design the" then "the product"), Telmo removes the second copy unless a
+sentence boundary separates the two. If the next words show that the sentence continues, Telmo
+removes both the mark and the second copy ("and." then "and then" gives "and then").
 
 ## Accuracy
 
-On meeting speech, 781 utterances (69 minutes) of the AMI corpus's IS1009 meetings recorded with
-headsets, transcribed offline.
+The offline comparison used 781 utterances (69 minutes) of headset audio from the IS1009
+meetings in the AMI corpus.
 
 | | Granite | Parakeet |
 |---|---:|---:|
-| Words left out | 565 | 562 |
-| Hesitations written for a spoken um or uh that went | 430 of 430 | 428 of 428 |
-| Stutters of the listed words written twice that went | 57 of 57 | 57 of 57 |
-| Meant words left out | 0 | 0 |
+| Words removed | 565 | 562 |
+| Hesitations removed when the model transcribed a spoken um or uh | 430 of 430 | 428 of 428 |
+| Stutters removed when the model wrote a listed word twice | 57 of 57 | 57 of 57 |
+| Intended words removed | 0 | 0 |
 
-Granite also left out two words and Parakeet one that the reference counts as meant, each a copy
-of a stutter the model wrote once more than the reference spells it ("a a a sophisticated chip"
-for "a a sophisticated chip"). Where a model wrote a hesitation for a word ("uh" for "a"), the
-word was lost with it, 15 times with Granite and 17 with Parakeet. Each model also left an "Ah,"
-that starts a sentence and that AMI's annotators mark as a hesitation.
+The reference counts two other deletions by Granite and one by Parakeet as intended words. In
+each case the model had added a copy of a stutter ("a a a sophisticated chip" instead of
+"a a sophisticated chip").
 
-Streamed in steps of half a second, on 50 of those utterances, no settled or tentative text
-showed a hesitation and no stutter was left, and the words left out were those offline left out
-wherever the stream wrote the same words as offline.
+When a model mistook a word for a hesitation ("uh" for "a"), cleanup removed it. This happened
+15 times with Granite and 17 with Parakeet. Each model also kept one sentence-initial "Ah,"
+that AMI annotators marked as a hesitation.
 
-On read speech, the rule as it was before "Ah" with a capital stayed changed the text of 24 of
-LibriSpeech's 5,567 dev utterances with Granite and 27 with Parakeet. In 20 of each, the change
-was an "Ah" of the book's text ("Ah, maiden, said he"), and four more were stutters the books
-print ("I I don't know"). With the rule as it is now, 6 of 2,912 LibriSpeech train-clean-100
-utterances changed with Granite and 8 of 2,904 with Parakeet. All but one left out a hesitation
-or a stutter the book prints ("We—er—I came", "I—I did not know") or a word the model wrote
-twice, and the other was an "ah" Parakeet wrote in lower case where the book meant it.
+In a streaming replay of 50 of those utterances in half-second steps, neither settled nor
+tentative text showed any hesitations. No stutters remained. Whenever streaming and offline
+transcription produced the same words, cleanup removed the same ones.
+
+### Read speech
+
+Before Telmo began keeping capitalized "Ah", the rules changed 24 of 5,567 LibriSpeech dev
+utterances with Granite and 27 with Parakeet. For each model, 20 changes removed an "Ah" from
+the book ("Ah, maiden, said he") and four removed stutters in the text ("I I don't know").
+
+With the current rules, 6 of 2,912 LibriSpeech train-clean-100 utterances changed with Granite
+and 8 of 2,904 with Parakeet. All but one change removed a hesitation or stutter from the book
+("We—er—I came", "I—I did not know") or a word the model wrote twice. The exception was an
+intended "ah" that Parakeet wrote in lowercase.

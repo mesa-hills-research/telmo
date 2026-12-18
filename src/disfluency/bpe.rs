@@ -1,13 +1,13 @@
-//! The byte-level BPE tokenizer of GPT-2 and ModernBERT, read from a Hugging Face
+//! Loads the GPT-2 and ModernBERT byte-level BPE tokenizer from a Hugging Face
 //! `tokenizer.json` with a `ByteLevel` pre-tokenizer.
 //!
-//! Text is split as GPT-2's pattern splits it (contractions, letters, digits, other marks, each
-//! with an optional space before), each piece's UTF-8 bytes start as one token each, and the BPE
-//! merges join them, lowest rank first.
+//! The GPT-2 pattern splits text into contractions, letters, digits, and other marks. Each
+//! piece can have a leading space. Every UTF-8 byte starts as a separate token. BPE merges
+//! join tokens in order of increasing rank.
 //!
-//! shortcut: the file's NFC normalization isn't applied, and added tokens such as `[CLS]` aren't
-//! matched in the text. Speech models write composed letters and never write those tokens. Apply
-//! NFC first if callers pass decomposed text.
+//! shortcut: The tokenizer skips the file's NFC normalization and doesn't match added tokens
+//! like `[CLS]` in the text. Speech models produce composed letters and never write those
+//! tokens. Apply NFC first if your text is decomposed.
 
 use std::collections::HashMap;
 
@@ -27,7 +27,7 @@ pub struct ByteLevelTokenizer {
 }
 
 impl ByteLevelTokenizer {
-    /// The tokenizer a Hugging Face `tokenizer.json` describes, which must be a byte-level BPE.
+    /// Loads a byte-level BPE tokenizer from a Hugging Face `tokenizer.json`.
     pub fn from_json(bytes: &[u8]) -> Result<ByteLevelTokenizer> {
         let bad = |m: &str| Error::Model(format!("The tokenizer file isn't usable. {m}"));
         let root = json::parse(bytes)?;
@@ -151,7 +151,7 @@ impl ByteLevelTokenizer {
         let mut symbols: Vec<u32> = (bytes.iter())
             .filter_map(|&b| self.byte_ids[b as usize])
             .collect();
-        // Merge the pair of lowest rank, the leftmost of equals, until no pair merges.
+        // Merge the lowest-ranked pair until no more merges apply. Break ties from the left.
         while let Some((_, i, merged)) = symbols
             .windows(2)
             .enumerate()
@@ -266,7 +266,7 @@ mod tests {
         assert_eq!(map.len(), 256);
         assert_eq!(map[&'Ġ'], b' ');
         assert_eq!(map[&'a'], b'a');
-        // A vocabulary of the bytes a, b and space, and three merges.
+        // A vocabulary of the bytes a, b, and space, and three merges.
         let mut vocab = String::new();
         for (c, b) in &map {
             if !vocab.is_empty() {

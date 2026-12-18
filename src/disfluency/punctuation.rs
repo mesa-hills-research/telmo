@@ -1,19 +1,20 @@
-//! Capitals and punctuation after the cleanup, by a network of hand-set units over each word's
-//! flags, as the cleanup's own are built. Each word stays one word, and only a letter's case
-//! and the marks at its end change.
+//! Corrects capitalization and punctuation after cleanup. Like the cleanup rules, a network
+//! of hand-set units uses flags for each word. Each word stays intact except for letter case
+//! and punctuation at the end.
 //!
-//! - The pronoun "i", its contractions, and a plain lower-case word after a sentence end take
-//!   a capital.
-//! - A period goes where a speaker only paused, after a word that leaves its sentence unfinished
-//!   ("I'll take the. Red one."), before a one-word sentence of a content word ("a patch.
-//!   Release."), before "than", and before a short fragment with no subject or verb ("We should
-//!   check. The report."). "so" keeps its period where it ends a sentence of its own ("I think
-//!   so."). The word after a period that goes takes lower case where the sentence goes on.
-//! - The wider setting also joins a one-word sentence's own period and a fragment's, a period
-//!   after an auxiliary with no subject before it ("My brother is. Learning"), and one before a
-//!   preposition after four words or more ("the library stays open. Until nine.").
-//! - A comma goes from a word that can't end a clause, where a hesitation that went left it ("the,
-//!   uh, little").
+//! The rules capitalize the pronoun "i", its contractions, and a plain lower-case word after a
+//! sentence end. They remove a period after a word that leaves a sentence unfinished ("I'll take
+//! the. Red one.") or before a single content word that forms a sentence ("a patch. Release.").
+//! They also remove periods before "than" or a short fragment without a subject or verb ("We
+//! should check. The report."). A sentence ending in "so" keeps its period when complete ("I
+//! think so."). Where the sentence continues, the next word takes lowercase when appropriate.
+//!
+//! The wider setting also removes the final period of a one-word sentence or a fragment. It
+//! removes periods after auxiliaries without a preceding subject ("My brother is. Learning")
+//! and before prepositions after four or more words ("the library stays open. Until nine.").
+//!
+//! The rules also remove a comma left by a deleted hesitation after a word that can't end a
+//! clause ("the, uh, little").
 
 use std::sync::OnceLock;
 
@@ -40,12 +41,12 @@ very";
 const ELLIPTICAL: &str = "can could would will should might may must shall be like";
 /// Verbs that can end a clause with just "to" in place of an infinitive.
 const BEFORE_TO: &str = "want wants wanted need needs needed have has had like prefer try tried";
-/// Words that make a sentence on their own, besides answers, markers and numbers.
+/// Words that make a sentence on their own, besides answers, markers, and numbers.
 const MORE_ANSWERS: &str =
     "'kay kay nope thanks sorry please exactly indeed bye hello hi wow ooh huh nothing";
 const PREPOSITIONS: &str = "at from to of on in for with by until than within beside instead along
 near about into through during after before over under between across behind without";
-/// Auxiliaries, copulas and modals, after which a sentence without a subject isn't whole.
+/// Auxiliaries, copulas, and modals, after which a sentence without a subject isn't whole.
 const AUX: &str = "am is are was were be been being has have had do does did can could will would
 should might may must shall";
 /// Verbs that need an object.
@@ -59,7 +60,7 @@ prefer prefers expect expects contain contains wrote donated offers offer sends 
 turned cram cover covers hold holds change changed design designed press pressed reach reached";
 /// Subjects and words that open a clause.
 const CLAUSE_SUBJECT: &str = "i you we they he she it this that there what who which these those";
-/// More words that show a clause, besides the auxiliaries, verbs and subjects above.
+/// More words that show a clause, besides the auxiliaries, verbs, and subjects above.
 const MORE_CLAUSE_WORDS: &str = "think know go goes going come comes came say says said mean means
 meant like want wants need needs look looks looked seem seems work works worked try tried happen
 happens happened start starts started stop stops stopped talk talked speak spoke feel felt believe
@@ -111,7 +112,7 @@ const DROPS: [&str; 10] = [
     "frag_before",
     "frag_own",
 ];
-/// The drops on by default.
+/// Default rules for removing periods.
 const DEFAULT: [&str; 4] = ["dangle", "lone_before", "than_next", "frag_before"];
 /// The drops on in the wider setting.
 const WIDE: [&str; 8] = [
@@ -583,8 +584,9 @@ fn apply(word: &str, [drop_end, lower, drop_comma, upper_i, upper]: [bool; 5]) -
     word
 }
 
-/// `words` with their capitals and punctuation fixed, one word for each, in the wider setting
-/// if `wide`. `holds` says how much of each word may change, and words past its end are free.
+/// Corrects capitalization and punctuation in `words` without changing the word count. Uses
+/// the wider rules if `wide` is set. `holds` limits changes to each word. Words beyond its
+/// end are unrestricted.
 pub(crate) fn punctuate(words: &[&str], wide: bool, holds: &[Hold]) -> Vec<String> {
     let (network, outputs) = network(wide);
     let z = network.run(flags(network, words, holds));

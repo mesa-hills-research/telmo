@@ -1,14 +1,15 @@
-//! Time the disfluency tagger takes over a text of a given number of words, rules and every
-//! member included.
+//! Measures how long the disfluency tagger takes for a given word count. The time includes
+//! the rules and all members of the ensemble.
 //!
 //! ```text
 //! cargo bench --bench disfluency -- TAGGER ROWS.jsonl [--threads 4] [--words 40] [--windows 200] [--runs 3]
 //! ```
 //!
-//! The words of ROWS.jsonl (one object with `words` per line) are joined in order and cut into
-//! `--windows` texts of `--words` words. Each is decided `--runs` times after one pass to warm
-//! up, and the median, the 95th percentile and the slowest pass are reported, with the tokens
-//! per text and the size of TAGGER when it's a pack.
+//! Each line of `ROWS.jsonl` contains an object with a `words` array. The benchmark joins
+//! the arrays in order and takes up to `--windows` texts of `--words` words each. After one
+//! warmup pass it times `--runs` passes per text. It reports the median, 95th percentile,
+//! and slowest pass times along with the token count per text and the size of `TAGGER` if
+//! it is a pack.
 
 use std::path::PathBuf;
 use std::time::Instant;

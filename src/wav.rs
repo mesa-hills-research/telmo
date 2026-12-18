@@ -1,5 +1,5 @@
-//! A reader for WAV files. It takes integer PCM of 8, 16, 24 or 32 bits and 32 or 64-bit float,
-//! plain or in WAVE_FORMAT_EXTENSIBLE, with any number of channels.
+//! A WAV reader for 8-, 16-, 24-, or 32-bit integer PCM and 32- or 64-bit floating point. It
+//! accepts any channel count in plain WAV or WAVE_FORMAT_EXTENSIBLE.
 
 use std::path::Path;
 

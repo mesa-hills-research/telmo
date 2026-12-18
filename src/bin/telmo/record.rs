@@ -12,7 +12,7 @@ use crate::mic;
 /// One numbered prompt.
 #[derive(Debug, PartialEq)]
 pub struct Item {
-    /// The heading of the part the prompt is under, empty if none.
+    /// The heading above this prompt or an empty string if there's no part heading.
     pub part: String,
     pub number: u32,
     pub prompt: String,
@@ -20,13 +20,13 @@ pub struct Item {
     pub stem: String,
 }
 
-/// Reads the numbered items (`1. text` or `1) text`) of a text or Markdown file. A heading
-/// that starts with `Part N` starts a part, and an item belongs to the part above it.
+/// Parses numbered items (`1. text` or `1) text`) in a text or Markdown file. A heading
+/// beginning with `Part N` starts a part and applies to the items below it.
 ///
-/// A recording is named by its item's number, padded with zeros to at least two digits. When
-/// several parts share numbers, a later part's files start with `p` and the part's number, as
-/// in `p3-01`. A part may choose its own start by giving a file name in backticks before its
-/// first item, such as `t01.m4a` for `t`.
+/// File names use the item number padded with zeros to at least two digits. If an earlier
+/// part used the same number, the prefix is `p` and the part number (`p3-01`). To choose a
+/// prefix, put a file name in backticks before the first item in a part. For example,
+/// `t01.m4a` sets the prefix to `t`.
 pub fn parse_prompts(text: &str) -> Result<Vec<Item>, String> {
     struct Found {
         part: u32,
@@ -92,7 +92,7 @@ pub fn parse_prompts(text: &str) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
-/// The digits a text starts with.
+/// Parses the leading digits as a number.
 fn leading_number(text: &str) -> Option<u32> {
     let end = text
         .find(|c: char| !c.is_ascii_digit())
@@ -100,7 +100,7 @@ fn leading_number(text: &str) -> Option<u32> {
     text[..end].parse().ok()
 }
 
-/// A line such as `12. Say this`, as its number and its text.
+/// Extracts the number and text from a line like `12. Say this`.
 fn numbered(line: &str) -> Option<(u32, &str)> {
     let line = line.trim_start();
     let number = leading_number(line)?;
@@ -110,7 +110,7 @@ fn numbered(line: &str) -> Option<(u32, &str)> {
     (!prompt.is_empty()).then_some((number, prompt))
 }
 
-/// The letters of a file name such as `t01.m4a` written in backticks in a line.
+/// Extracts the leading letters from a file name in backticks like `t01.m4a`.
 fn file_prefix(line: &str) -> Option<String> {
     line.split('`').skip(1).step_by(2).find_map(|code| {
         let (name, extension) = code.rsplit_once('.')?;
@@ -125,7 +125,7 @@ fn file_prefix(line: &str) -> Option<String> {
     })
 }
 
-/// The items that have no WAV file in `out_dir` yet.
+/// Returns the items without a WAV file in `out_dir`.
 pub fn pending<'a>(items: &'a [Item], out_dir: &Path) -> Vec<&'a Item> {
     items
         .iter()
@@ -137,8 +137,8 @@ fn wav_path(out_dir: &Path, item: &Item) -> PathBuf {
     out_dir.join(format!("{}.wav", item.stem))
 }
 
-/// The index of the device that `pick` names, by its 1-based number, its whole name or a part
-/// of it, ignoring case.
+/// Finds the index of the device selected by `pick`. Accepts a 1-based number or all or part
+/// of a name. Name matching ignores case.
 #[cfg_attr(not(feature = "record"), allow(dead_code))] // Only the microphone calls it.
 pub fn pick_device(names: &[String], pick: &str) -> Result<usize, String> {
     if let Ok(number) = pick.parse::<usize>() {

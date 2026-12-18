@@ -1,15 +1,20 @@
-//! Log-mel features as Granite Speech's front end computes them.
+//! Granite Speech's log-mel features.
 //!
-//! These are torchaudio's `MelSpectrogram` defaults, a centered STFT with reflect padding (FFT of
-//! 512, a 400-sample periodic Hann window centered in it, hop 160), the power spectrum and 80 HTK
-//! mel filters from 0 to 8 kHz without normalization. Then `log10(max(x, 1e-10))`, a floor 8 below
-//! the utterance's largest value, `/ 4 + 1`, and deltas over 3 frames with the edge frames
-//! repeated. Each frame's 80 values and 80 deltas make 160, and two frames side by side make one
-//! row of 320, so rows come at 50 a second. The waveform is padded with zeros at the end when the
-//! last pair would otherwise lack its second frame.
+//! The front end follows torchaudio's `MelSpectrogram` conventions. It computes a centered
+//! STFT with reflection padding and a hop of 160 samples. Each 512-point FFT uses a centered
+//! 400-sample periodic Hann window. The front end applies 80 unnormalized HTK mel filters
+//! from 0 to 8 kHz to the power spectrum and takes `log10(max(x, 1e-10))`.
 //!
-//! The STFT, the mel sums and the logarithm run in f64. Every other step rounds to f32 where the
-//! reference does.
+//! The floor is 8 log units below the peak for the utterance. After applying the floor, the
+//! front end divides by 4 and adds 1. It computes deltas over three frames and repeats the
+//! first and last frames at the edges.
+//!
+//! Each frame has 80 values and 80 deltas. Stacking pairs of frames gives 50 rows per second
+//! with 320 values per row. If the last pair lacks a frame, the front end pads the waveform
+//! with zeros at the end.
+//!
+//! The STFT, mel sums, and logarithm use f64. All other steps round to f32 at the same points
+//! as the reference.
 
 use crate::error::{Error, Result};
 use crate::features::Features;
@@ -132,9 +137,9 @@ impl GraniteFrontEnd {
         }
     }
 
-    /// Writes rows `first..last` of the features from the log10 frames in `logs`. Each value is
-    /// floored 8 below `peak`, divided by 4 plus 1, and given its delta over three frames (the
-    /// first and the last frame of `logs` repeat at the edges), with two frames to a row.
+    /// Writes feature rows `first..last` from the log10 values in `logs`, two frames per row.
+    /// Each value becomes `max(x, peak - 8) / 4 + 1`. The three-frame delta calculation
+    /// repeats the first and last frames at the edges.
     pub(crate) fn stack_rows(
         &self,
         logs: &[f32],
@@ -216,8 +221,8 @@ fn periodic_hann(n: usize) -> Vec<f32> {
         .collect()
 }
 
-/// `torch.linspace(start, end, steps)` in f32, which counts up from `start` for the first half
-/// and down from `end` for the second.
+/// Reproduces `torch.linspace(start, end, steps)` in f32. The first half counts up from
+/// `start` and the second counts down from `end`.
 fn linspace(start: f32, end: f32, steps: usize) -> Vec<f32> {
     let step = (end - start) / (steps - 1) as f32;
     (0..steps)

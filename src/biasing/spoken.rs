@@ -1,7 +1,6 @@
-//! Spoken forms written as their words. After decoding, a whole-word match of a spoken form
-//! ("engine x") in the transcript's text, whatever the case of its ASCII letters, is replaced by
-//! the tokens of its word ("Nginx") on the same frames, so the transcript's text stays the
-//! decoding of its tokens.
+//! Replaces whole-word matches of spoken forms after decoding. Matching ignores ASCII case.
+//! Telmo replaces the tokens for a form like "engine x" with those of the written word
+//! ("Nginx") on the same frames. Decoding the transcript's tokens still gives its text.
 
 use std::ops::Range;
 
@@ -18,12 +17,12 @@ struct Node {
     written: Option<u32>,
 }
 
-/// An entry of [`Spoken`], a word as written with its spoken forms, by its place in the list.
+/// The index of a written word and its spoken forms in [`Spoken`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EntryId(u32);
 
-/// The entries a stretch of a transcript stands for. That's one, or for a word heard as written
-/// in other capitals than any of the entries whose words differ only in case, each of those.
+/// The entries matching a span of text. Usually one entry matches. If several written words
+/// differ only in case and none matches the exact capitalization, they all match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Entries {
     One(EntryId),
@@ -56,8 +55,8 @@ pub(crate) struct Replacement {
     pub heard: Range<usize>,
     /// The entry whose word is written in its place.
     pub entry: EntryId,
-    /// The tokens of what follows the form in its last token, written after the word, such as
-    /// the period of a token "5." where the form ends in "5".
+    /// Tokens for the suffix after the form in its last token. For example, if the form ends
+    /// in "5" and the token is "5.", the period follows the replacement.
     pub rest: Vec<u32>,
     /// The form's length in bytes.
     pub len: usize,
@@ -201,10 +200,11 @@ impl Spoken {
         })
     }
 
-    /// The entries whose word starts `text`, in any case of its ASCII letters, and its length,
-    /// where it ends before a character that isn't a letter or digit, or at the end, and isn't
-    /// longer than `most` bytes. The longest wins. Of entries whose words differ only in case,
-    /// it's the one spelled as in `text`, or else each of them.
+    /// Finds the longest written entry at the start of `text` and returns the matching
+    /// entries and length. A match spans at most `most` bytes and ends before a
+    /// non-alphanumeric character or at the end of the text. Matching ignores ASCII case. For
+    /// entries differing only in case, returns the exact spelling if present or all variants
+    /// otherwise.
     fn written_at(&self, text: &[u8], most: usize) -> Option<(Entries, usize)> {
         if self.is_empty() {
             return None;
@@ -279,10 +279,10 @@ impl Spoken {
             .map(|i| children[i].1)
     }
 
-    /// The spoken forms in `ids`, in any case of their ASCII letters, leftmost first and the
-    /// longest of those starting at one token. A form starts at a token that starts a word, and
-    /// ends before a character that isn't a letter or digit, or the end, which may be inside a
-    /// token.
+    /// Finds spoken forms in `ids` from left to right and prefers the longest form starting
+    /// at each token. Matching ignores ASCII case. A match starts at a word-initial token and
+    /// ends before a non-alphanumeric character or at the end of the text. The end may fall
+    /// inside a token.
     pub fn find(&self, tokenizer: &Tokenizer, ids: &[u32]) -> Vec<Replacement> {
         let mut found = Vec::new();
         if self.is_empty() {
@@ -448,9 +448,9 @@ pub(crate) fn normalized_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The frame of token `k` of `n` written in place of a form whose tokens start at frames
-/// `first` to `last`. The first takes the form's first frame, the last the frame of its last
-/// token, and those between spread evenly over the frames between.
+/// Returns the frame for replacement token `k` of `n`. The first and last tokens use the
+/// start frames of the first and last tokens of the spoken form (`first` and `last`).
+/// Intermediate tokens are spaced evenly between them.
 pub(crate) fn place(first: usize, last: usize, n: usize, k: usize) -> usize {
     if n == 1 {
         first

@@ -24,8 +24,8 @@ MODEL_DIR = os.path.join(DATA, "models/granite-speech-5.0-470m-turboctc")
 REVISION = "1dd23f46f6d4e6eae2531982ba2e33220086dd97"
 FLEURS_REVISION = "70bb2e84b976b7e960aa89f1c648e09c59f894dd"
 SAVED = ["features", "layer.0", "layer.1", "layer.7", "selfcond_injection", "layer.15"]
-# The 40 s clip keeps the first and last block at 12.5 frames a second, where it spans four
-# attention blocks, and leaves out the rest to keep the folder small.
+# At 12.5 frames per second the 40 s clip spans four attention blocks. Save only the first and
+# last layers at that frame rate to keep the folder small.
 LONG_CLIP_SAVED = ["layer.1", "layer.15"]
 # The FLEURS clip is there for its language and its tokens, so it keeps only the ends.
 FLEURS_SAVED = ["features", "layer.15"]

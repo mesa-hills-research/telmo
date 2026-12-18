@@ -7,7 +7,7 @@
 //! cargo run --release --example wer -- --hyp HYP.tsv LIST.tsv [--compare DIR] [--normalizer 2025|2026] [--basic] [--cer]
 //! ```
 //!
-//! MODEL is what `Model::load` takes (a pack, a checkpoint directory or a GGUF file). The
+//! MODEL is what `Model::load` takes (a pack, a checkpoint directory, or a GGUF file). The
 //! latter two are converted in memory to `--precision`.
 //!
 //! A list has one utterance per line, `id<TAB>path to a 16 kHz WAV<TAB>reference text`.
@@ -59,8 +59,8 @@ impl Scoring {
         }
     }
 
-    /// The normalized text as the scorer's units separated by spaces, which are its words or
-    /// each of its characters other than whitespace.
+    /// Returns the normalized text with spaces between scoring units. Each unit is a word or,
+    /// in character mode, a single non-whitespace character.
     fn units(self, text: &str) -> String {
         let normalized = self.normalize(text);
         if !self.characters {

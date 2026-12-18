@@ -1,21 +1,21 @@
-//! Session-word biasing is decoding that favours a list of special words, such as the names and
-//! technical terms of a conversation, with little change to ordinary words.
+//! Session-word biasing favours names, technical terms, and other words relevant to a
+//! conversation. It has little effect on ordinary words. Telmo tokenizes each special word as
+//! written and with the first letter capitalized.
 //!
-//! Each special word is split into the model's tokens in its usual spelling and capitalized.
+//! Parakeet uses beam search over a prefix tree of these tokens with Aho-Corasick failure
+//! links. Each token in a potential match earns a provisional bonus. The bonus becomes final
+//! only when a complete word ends at a word boundary or the end of the audio.
 //!
-//! - Parakeet decodes with a beam search over a prefix tree of those tokens with failure links
-//!   (Aho-Corasick). A token of a special word under way earns a provisional bonus, which becomes
-//!   final only for words completed and followed by a word boundary or the end of the audio.
-//! - Granite decodes greedily, then spots each special word with a CTC alignment of free start
-//!   and end. Where the alignment plus a bonus beats the greedy words over the same frames by a
-//!   margin, the special word replaces them.
+//! Granite decodes greedily and looks for special words using CTC alignment with a free start
+//! and end. A special word replaces greedy words if the alignment score plus a bonus beats
+//! the greedy score over the same frames by the required margin.
 //!
-//! Spoken forms ("engine x" for "Nginx") are favoured the same way, and after decoding each
-//! whole-word match of one is replaced by its word's tokens on the same frames.
+//! Telmo favours spoken forms like "engine x" for "Nginx" in the same way. After decoding, it
+//! replaces each whole-word match with the written word's tokens on the same frames.
 //!
-//! Special words are words written with spaces between them. Scripts written without spaces,
-//! such as Japanese, aren't supported yet. With no special words, both models decode greedily,
-//! exactly as without biasing.
+//! Separate special words with spaces. Scripts written without spaces, including Japanese,
+//! aren't supported yet. Without special words both models use the same greedy decoding as
+//! without biasing.
 
 mod spoken;
 mod spotting;
@@ -72,11 +72,13 @@ impl Boost {
     /// Spotted words with fewer letters or digits than this need a larger margin.
     pub const SHORT_WORD_LETTERS: usize = 5;
 
-    /// Settings for both models. `bonus` is Parakeet's bonus for each token of a special word and
-    /// `beam` the hypotheses its beam search keeps. `spotting_bonus` is Granite's bonus for each
-    /// token of a spotted word, and `spotting_margin` how much a spotted word with its bonus must
-    /// beat the greedy words it replaces. Bonuses and margins are in log probability, from 0 to
-    /// [`Boost::MAX_BONUS`] and [`Boost::MAX_MARGIN`], and the beam from 1 to [`Boost::MAX_BEAM`].
+    /// Sets the strength of biasing for both models. Parakeet adds `bonus` per token of a
+    /// special word and keeps `beam` hypotheses. Granite adds `spotting_bonus` per token of a
+    /// spotted word. Its score must then beat the greedy score by `spotting_margin`.
+    ///
+    /// Bonuses and margins are in log probability. The ranges are 0 to [`Boost::MAX_BONUS`]
+    /// for bonuses, 0 to [`Boost::MAX_MARGIN`] for margins, and 1 to [`Boost::MAX_BEAM`] for
+    /// `beam`.
     pub fn new(
         bonus: f32,
         beam: usize,
@@ -111,9 +113,10 @@ impl Boost {
         })
     }
 
-    /// Sets how much more a spotted word must beat the greedy words for each letter or digit it
-    /// has below [`Boost::SHORT_WORD_LETTERS`], from 0 to [`Boost::MAX_MARGIN`]. A short word
-    /// carries little sound, so it needs a stronger case to replace a common word.
+    /// Sets the extra spotting margin per letter or digit short of
+    /// [`Boost::SHORT_WORD_LETTERS`]. The range is 0 to [`Boost::MAX_MARGIN`]. Short words
+    /// provide little acoustic evidence, so they need a larger margin to replace a common
+    /// word.
     pub fn with_short_word_margin(self, margin: f32) -> Result<Boost> {
         if !(0.0..=Boost::MAX_MARGIN).contains(&margin) {
             return Err(Error::Setting(format!(
@@ -159,7 +162,7 @@ pub enum Rejection {
     /// It has more than [`SpecialWords::MAX_CHARS`] characters or [`SpecialWords::MAX_PARTS`]
     /// words.
     TooLong,
-    /// It has control characters, combining marks (give it composed, in NFC) or characters of a
+    /// It has control characters, combining marks (give it composed, in NFC), or characters of a
     /// script written without spaces, such as Japanese.
     UnsupportedCharacters,
     /// It's in the list already. A spoken form is refused when the list has it in any capitals.
@@ -189,8 +192,8 @@ impl fmt::Display for Rejection {
 
 impl std::error::Error for Rejection {}
 
-/// Words to favour while decoding, each in its usual spelling, spoken forms to write as words,
-/// spoken symbols and paths to write as code, and fillers and disfluencies to leave out.
+/// A list of words to favour in their usual spelling and spoken forms to replace. It also
+/// controls symbol and path formatting and the removal of fillers and disfluencies.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SpecialWords {
     words: Vec<String>,
@@ -254,8 +257,8 @@ impl SpecialWords {
         self.insert(word)
     }
 
-    /// Adds a word seen in code, a path or an identifier, which keeps it even when it has only
-    /// one or two letters.
+    /// Adds a word from code, a path, or an identifier. Even words of one or two letters
+    /// qualify.
     pub fn add_code_word(&mut self, word: &str) -> Result<(), Rejection> {
         self.insert(normalize(word)?)
     }
@@ -270,12 +273,13 @@ impl SpecialWords {
         Ok(())
     }
 
-    /// Writes `written` wherever the transcript has `spoken` as whole words, whatever the case of
-    /// its ASCII letters ("engine x", "Engine X" or "ENGINE X" for "Nginx"). A word given as its
-    /// own spoken form comes out as spelled wherever it's in other capitals ("mysql" for
-    /// "MySQL"). `spoken` follows the rules of [`SpecialWords::add`], and `written` those of
-    /// [`SpecialWords::add_code_word`]. A spoken form stands for one word, so add them in order
-    /// of priority. Adding a spoken form doesn't favour its word, which `add` does.
+    /// Replaces whole-word matches of `spoken` with `written`. Matching ignores ASCII case,
+    /// so "engine x", "Engine X", and "ENGINE X" can all become "Nginx". Use a word as its own
+    /// spoken form to correct capitalization ("mysql" to "MySQL").
+    ///
+    /// `spoken` follows the rules of [`SpecialWords::add`] and `written` follows those of
+    /// [`SpecialWords::add_code_word`]. Each form maps to one word, so add forms in priority
+    /// order. Unlike `add`, this method does not favour the written word itself.
     pub fn add_spoken(&mut self, written: &str, spoken: &str) -> Result<(), Rejection> {
         let written = normalize(written)?;
         check_characters(&written)?;
@@ -302,7 +306,7 @@ impl SpecialWords {
         Ok(())
     }
 
-    /// Words and spoken forms in the list, which count together toward
+    /// Returns the combined count of words and spoken forms toward
     /// [`SpecialWords::MAX_WORDS`].
     pub fn len(&self) -> usize {
         self.words.len() + self.spoken.len()
@@ -316,7 +320,7 @@ impl SpecialWords {
         self.words.iter().map(String::as_str)
     }
 
-    /// Each word with a spoken form written as it, in the order they were added.
+    /// Returns pairs of written words and spoken forms in insertion order.
     pub fn spoken(&self) -> impl Iterator<Item = (&str, &str)> {
         self.spoken.iter().map(|(w, s)| (w.as_str(), s.as_str()))
     }
@@ -333,78 +337,82 @@ impl SpecialWords {
         self.fillers
     }
 
-    /// Leaves these fillers out of transcripts, after spoken forms are written, or keeps every
-    /// word with `None`, the default. A special word is never taken for a filler.
+    /// Removes fillers after replacing spoken forms. The default (`None`) keeps every word.
+    /// Filler removal always preserves special words.
     pub fn set_fillers(&mut self, fillers: Option<Fillers>) {
         self.fillers = fillers;
     }
 
-    /// The tagger that leaves out disfluencies, if one is set.
+    /// Returns the disfluency tagger if set.
     pub fn disfluencies(&self) -> Option<&Arc<Tagger>> {
         self.disfluencies.as_ref().map(|t| &t.0)
     }
 
-    /// Leaves out the disfluencies `tagger` finds, English fillers included whatever
-    /// [`SpecialWords::set_fillers`] says, or none with `None`, the default. It runs once over
-    /// each transcript, and in a stream once over each utterance when it ends, so an utterance's
-    /// text stays tentative until then. A special word is never taken for one. The tagger is
-    /// trained on English, so set it only for English speech.
+    /// Removes the disfluencies detected by `tagger`. This includes English fillers
+    /// regardless of [`SpecialWords::set_fillers`]. The default (`None`) disables the tagger.
+    /// Special words are always preserved.
+    ///
+    /// The tagger runs once per transcript or once at the end of each streamed utterance. In
+    /// a stream the entire utterance stays tentative until then. Use the tagger only for
+    /// English speech because it was trained on English.
     pub fn set_disfluencies(&mut self, tagger: Option<Arc<Tagger>>) {
         self.disfluencies = tagger.map(SharedTagger);
     }
 
-    /// The guards that keep words from the cleanup, if they're set.
+    /// Returns the cleanup guards if set.
     pub fn guards(&self) -> Option<Guards> {
         self.guards
     }
 
-    /// Keeps the words these guards protect from the fillers and disfluencies that go, or
-    /// lets every stage delete what it finds with `None`, the default.
+    /// Protects words from filler and disfluency removal. The default (`None`) allows every
+    /// stage to delete what it finds.
     pub fn set_guards(&mut self, guards: Option<Guards>) {
         self.guards = guards;
     }
 
-    /// The rules that fix capitals and punctuation, if they're set.
+    /// Returns the capitalization and punctuation rules if set.
     pub fn punctuation(&self) -> Option<Punctuation> {
         self.punctuation
     }
 
-    /// Fixes capitals and punctuation once fillers and disfluencies have gone, or leaves them as
-    /// the model wrote them with `None`, the default.
+    /// Corrects capitalization and punctuation after filler and disfluency removal. The
+    /// default (`None`) keeps the original capitalization and punctuation from the model.
     pub fn set_punctuation(&mut self, punctuation: Option<Punctuation>) {
         self.punctuation = punctuation;
     }
 
-    /// The spoken symbols written as characters, if they're set.
+    /// Returns the spoken symbols to write as characters if set.
     pub fn symbols(&self) -> Option<Symbols> {
         self.symbols
     }
 
-    /// Writes spoken symbols as characters inside runs that read as code, after spoken forms are
-    /// written, so "engine dot rs" comes out as engine.rs and "a dot on the map" as said, or
-    /// keeps them as words with `None`, the default. A run written so is never taken for a
-    /// filler or a disfluency.
+    /// Converts spoken symbols to characters in code after replacing spoken forms. For
+    /// example, "engine dot rs" becomes `engine.rs` but "a dot on the map" stays unchanged.
+    /// Cleanup preserves every run converted to code. The default (`None`) leaves symbols as
+    /// words.
     pub fn set_symbols(&mut self, symbols: Option<Symbols>) {
         self.symbols = symbols;
     }
 
-    /// The paths dictated paths snap to, if they're set.
+    /// Returns the paths used to match dictated paths if set.
     pub fn paths(&self) -> Option<&Arc<Paths>> {
         self.paths.as_ref().map(|p| &p.0)
     }
 
-    /// Writes a dictated path that spells one of `paths`, or the end of one, as it's spelled
-    /// there, so "source slash engine dot rs" comes out as src/engine.rs, or snaps none with
-    /// `None`, the default. Paths snap the runs the spoken symbols find, so with paths set the
-    /// English symbols are written whatever [`SpecialWords::set_symbols`] says.
+    /// Uses the listed spelling when a dictated path matches an entry in `paths` or the end
+    /// of one. For example, "source slash engine dot rs" becomes `src/engine.rs`. The default
+    /// (`None`) disables path matching.
+    ///
+    /// Path matching uses the runs detected by the spoken symbol rules. Setting paths enables
+    /// English symbol conversion regardless of [`SpecialWords::set_symbols`].
     pub fn set_paths(&mut self, paths: Option<Arc<Paths>>) {
         self.paths = paths.map(SharedPaths);
     }
 }
 
-/// `word` with each run of whitespace as one space and none at its ends. It stops at the first
-/// part or character past [`SpecialWords::MAX_PARTS`] and [`SpecialWords::MAX_CHARS`], so a long
-/// input costs no more than a short one.
+/// Trims `word` and replaces each run of whitespace with a space. Stops as soon as the input
+/// exceeds [`SpecialWords::MAX_PARTS`] or [`SpecialWords::MAX_CHARS`], so longer input costs
+/// no extra work.
 fn normalize(word: &str) -> Result<String, Rejection> {
     let mut out = String::new();
     let (mut chars, mut parts, mut space) = (0, 0, false);
@@ -456,13 +464,13 @@ fn check_characters(text: &str) -> Result<(), Rejection> {
     Ok(())
 }
 
-/// Combining marks, which a word should hold composed instead (NFC), as the models write it.
+/// Checks for a combining mark. Use NFC to match the spelling the models produce.
 fn is_combining(c: char) -> bool {
     matches!(c, '\u{0300}'..='\u{036f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
 }
 
-/// Characters of scripts written without spaces between words (Chinese, Japanese, Thai, Lao,
-/// Khmer and Myanmar), and full-width forms.
+/// Checks for full-width forms or characters from scripts written without spaces between
+/// words (Chinese, Japanese, Thai, Lao, Khmer, and Myanmar).
 fn is_unspaced_script(c: char) -> bool {
     matches!(c, '\u{0e00}'..='\u{0eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{3000}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}')
 }
@@ -489,9 +497,9 @@ struct Node {
     output: u32,
 }
 
-/// Where a hypothesis stands in the matcher. Its last `depth(node)` tokens are the longest
-/// special word under way, and `covered` marks those already in a completed word (bit `i` is
-/// the token `i` places from the end), `half` those paid at a single-token word's share.
+/// A hypothesis's position in the matcher. Its last `depth(node)` tokens form the longest
+/// special word prefix in progress. Bit `i` in `covered` marks the token `i` places from the
+/// end if a completed word covers it. `half` marks tokens credited at the single-token rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct MatchState {
     node: u32,
@@ -612,9 +620,9 @@ impl Matcher {
         self.bonus * (self.depth(s.node) - s.covered.count_ones()) as f32
     }
 
-    /// Completes the deepest word that ends where `s` stands, and returns what it adds to the
-    /// committed bonus, which is its weight for each of its tokens not covered yet, and the rest
-    /// of it for tokens a single-token word covered at its share.
+    /// Completes the deepest word ending at `s` and returns the increase in committed bonus.
+    /// Each uncovered token earns the full weight. A token already credited for a
+    /// single-token word earns only the difference.
     fn commit(&self, s: &mut MatchState) -> f32 {
         let output = self.nodes[s.node as usize].output;
         if output == NONE {
@@ -648,8 +656,8 @@ impl Matcher {
         }
     }
 
-    /// The state after `token`, and the change in the bonus the hypothesis holds, which is what
-    /// words completed before a word boundary commit, plus the change in provisional bonus.
+    /// Returns the state after `token` and the change in bonus. The change includes bonuses
+    /// committed for words completed before a boundary and the change in provisional bonus.
     pub(crate) fn step(&self, s: MatchState, token: u32) -> (MatchState, f32) {
         let before = self.provisional(&s);
         let mut s = s;
@@ -718,8 +726,8 @@ pub(crate) struct Form {
 }
 
 impl Form {
-    /// The column in [`score_row`]'s rows of alignment state `s`. The even states are blanks
-    /// (before, between and after the tokens), the odd ones the tokens.
+    /// Returns the column for alignment state `s` in [`score_row`]. Even states represent
+    /// blanks before, between, and after tokens. Odd states represent tokens.
     fn column(&self, s: usize) -> usize {
         if s.is_multiple_of(2) {
             1
@@ -889,7 +897,7 @@ impl Compiled {
         )
     }
 
-    /// Whether there's nothing to favour, rewrite or leave out.
+    /// Whether there's nothing to favour, rewrite, or leave out.
     pub fn is_empty(&self) -> bool {
         self.forms.is_empty() && self.spoken.is_empty() && !self.cleans() && self.symbols.is_none()
     }
@@ -908,8 +916,8 @@ impl Compiled {
         }
     }
 
-    /// The first of a stream's words `texts`, which end with the first that may still change,
-    /// from which a run of spoken symbols could still go on past them, or none.
+    /// Finds the start of a spoken symbol run that could continue beyond `texts`, or returns
+    /// `None`. The last word in `texts` is the first that may still change.
     pub fn code_open_from(&self, texts: &[&str]) -> Option<usize> {
         (self.symbols).and_then(|s| s.open_from(texts, self.hesitations_go()))
     }
@@ -929,10 +937,10 @@ impl Compiled {
         )
     }
 
-    /// The first token of `ids` before token `frontier` from which a spoken form, an entry's word
-    /// or a special word could still be under way, given that the tokens from `frontier` on may
-    /// still change, or none. A special word may have begun in the settled text whose `context`
-    /// this is, and then it's the first token.
+    /// Finds the earliest token before `frontier` that could start a spoken form, an entry's
+    /// written word, or a special word. Tokens from `frontier` on may still change. Returns
+    /// the first token if a special word started in the settled `context`, or `None` if no
+    /// match is pending.
     pub fn open_before(
         &self,
         tokenizer: &Tokenizer,
@@ -960,10 +968,10 @@ impl Compiled {
         self.fillers.is_some() || self.disfluencies.is_some() || self.punctuation.is_some()
     }
 
-    /// The edits of `texts`, the words after a text that can't change, whose `context` this is.
-    /// When `whole` is a finished utterance or transcript, they delete the tagger's disfluencies
-    /// and the guards read ten words ahead. A stream's text so far loses only its fillers, and
-    /// the guards read three. Then capitals and punctuation are fixed.
+    /// Plans edits to `texts` after the settled `context`. If `whole` marks a complete
+    /// utterance or transcript, the tagger removes disfluencies and guards look ten words
+    /// ahead. For partial text in a stream, only fillers are removed and guards look three
+    /// words ahead. Capitalization and punctuation corrections come last.
     pub fn edits(&self, context: &Context, texts: &[&str], whole: bool) -> Vec<Edit> {
         let guards = (self.guards).map(|g| if whole { g } else { g.streamed() });
         let guards = guards.as_ref();
@@ -987,8 +995,8 @@ impl Compiled {
         edits
     }
 
-    /// `tokens` with the fillers, or the fillers and disfluencies, left out, if any are to go,
-    /// and capitals and punctuation fixed. A word's new tokens share its frames.
+    /// Removes fillers or both fillers and disfluencies as configured, then fixes
+    /// capitalization and punctuation. Replacement tokens share the original word's frames.
     pub fn remove_fillers(&self, tokenizer: &Tokenizer, tokens: Vec<Token>) -> Vec<Token> {
         if !self.cleans() {
             return tokens;
@@ -1014,9 +1022,9 @@ fn spread(word: &[Token], ids: Vec<u32>) -> Vec<Token> {
         .collect()
 }
 
-/// `spelling`'s tokens, if the model's vocabulary spells it in at most
-/// [`SpecialWords::MAX_TOKENS`]. A spelling to favour can't use a written-only piece, which the
-/// model never emits, and one only written can.
+/// Tokenizes `spelling` if it fits in [`SpecialWords::MAX_TOKENS`] vocabulary tokens. Only a
+/// written replacement may use written-only pieces. The decoder can't favour them because the
+/// model never emits them.
 fn spell(tokenizer: &Tokenizer, spelling: &str, favoured: bool) -> Result<Vec<u32>, Rejection> {
     let tokens = tokenizer.encode(spelling);
     let emitted = |t: &u32| !tokenizer.is_written_only(*t);
@@ -1050,7 +1058,8 @@ fn capitalized(text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// A spoken form as given, with its first letter capitalized and in title case, each once.
+/// Returns the original spoken form, the form with its first letter capitalized, and the
+/// title case form. Omits duplicates.
 fn capitalizations(form: &str) -> Vec<String> {
     let title = form
         .split(' ')

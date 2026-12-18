@@ -152,8 +152,9 @@ def main() -> None:
     for clip in clips:
         audio = load_clip_audio(clip["wav"])
         assert len(audio) == clip["samples"]
-        # model.transcribe (NeMo 3.0.0) ends with encoder/decoder/joint.unfreeze(), which calls .train() and
-        # turns dropout on for any later direct call, so eval mode is restored after it and checked here
+        # NeMo 3.0.0 ends model.transcribe by calling unfreeze() on the encoder, decoder, and
+        # joint. That calls .train() and enables dropout for later direct calls. Restore eval
+        # mode after transcription and check it here.
         training = [name for name, m in model.named_modules() if m.training]
         assert not training, f"modules in training mode: {training[:5]}"
         captured.clear()

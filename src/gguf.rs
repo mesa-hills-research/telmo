@@ -1,9 +1,10 @@
-//! A reader for GGUF files (versions 2 and 3), the format of NVIDIA's 8-bit Parakeet file.
+//! A reader for GGUF versions 2 and 3. NVIDIA distributes its 8-bit Parakeet weights in this
+//! format.
 //!
-//! The header and tensor table are checked as a whole before any tensor is read. Every tensor
-//! must have a supported type, at most four dimensions, a byte range that matches its type and
-//! shape, inside the file and aligned as the file declares, and no two ranges may overlap.
-//! Dimensions are listed innermost first, as GGUF stores them.
+//! The reader checks the entire header and tensor table before reading any tensor. Each
+//! tensor needs a supported type and at most four dimensions in GGUF order (innermost first).
+//! Its byte range must match the type and shape, fit inside the file, and meet the declared
+//! alignment. Ranges must not overlap.
 
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};

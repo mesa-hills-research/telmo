@@ -1,23 +1,23 @@
-//! The Open ASR leaderboard's English text normalizer, ported from Python.
+//! The Open ASR leaderboard normalizes both the reference and the hypothesis before counting
+//! word errors. This module ports Whisper's `EnglishTextNormalizer` from
+//! `normalizer/normalizer.py` and uses the spelling map in
+//! `normalizer/english_abbreviations.py`. Both files come from
+//! github.com/huggingface/open_asr_leaderboard (Apache-2.0).
 //!
-//! The leaderboard normalizes both the reference and the hypothesis before it counts word errors.
-//! This is a port of `EnglishTextNormalizer` in `normalizer/normalizer.py` (Whisper's normalizer)
-//! with the spelling map of `normalizer/english_abbreviations.py`, from
-//! github.com/huggingface/open_asr_leaderboard at commit 6a3e6d4e3ec28b81aa5d9a15a5467e13e2b98622
-//! (Apache-2.0). That is the code behind the leaderboard's scores of 2025, before it changed its
-//! normalizer in April 2026.
+//! Commit 6a3e6d4e3ec28b81aa5d9a15a5467e13e2b98622 matches the leaderboard's 2025 scores. The
+//! leaderboard switched normalizers in April 2026. [`Version::V2026`] follows the same file
+//! at commit 2aaa07a5ea7c5b18ea53c511426d2079b35d1200.
 //!
-//! [`Version::V2026`] follows the same file at commit 2aaa07a5ea7c5b18ea53c511426d2079b35d1200
-//! (2026), which the leaderboard scores with now. It removes more filler words, drops the ":00" of
-//! whole hours, expands "'s" only after a few pronouns and adverbs, joins compounds such as
-//! "wi fi", reads "oh" as a zero only inside a run of digits, maps name variants to one spelling
-//! and joins runs of single letters such as "b b c". Its tables of spelling changes and names are
-//! in `english-2026.tsv`.
+//! The 2026 normalizer removes more fillers and drops ":00" from whole hours. It expands "'s"
+//! only after certain pronouns and adverbs and treats "oh" as zero only within a run of
+//! digits. It also joins compounds like "wi fi" and runs of single letters like "b b c". It
+//! maps variants of a name to one spelling. `english-2026.tsv` contains the spelling and name
+//! tables.
 //!
-//! The output matches the Python code character for character, Python's Unicode rules included.
-//! Each regular expression of the original is a hand-written scan here, and the comment above it
-//! quotes the expression. Character classes come from `unicode-classes.tsv`, generated from the
-//! `unicodedata` of Python 3.14 (Unicode 16.0), and the spelling map from `english-spelling.tsv`.
+//! The output matches Python character for character, including its Unicode rules. A
+//! hand-written scan replaces each regular expression quoted in the comments.
+//! `unicode-classes.tsv` contains character classes generated from Python 3.14's
+//! `unicodedata` (Unicode 16.0). The spelling map comes from `english-spelling.tsv`.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -87,7 +87,7 @@ pub(crate) enum Class {
 enum Replacement {
     /// Every character of the run becomes this text.
     Fixed(String),
-    /// The run's characters become this character, the next one and so on.
+    /// The run's characters become this character, the next one, and so on.
     CountUp(u32),
 }
 
@@ -354,8 +354,9 @@ fn word_end(s: &[char], i: usize) -> usize {
         .map_or(s.len(), |k| i + k)
 }
 
-/// The filler patterns of 2026 after "ah-ha", each a sequence of a character or a set in
-/// brackets with an optional `+` or `*`. Python writes the tenth as `m{2,}`.
+/// The 2026 filler patterns after "ah-ha". Each part of a pattern is a character or a
+/// bracketed set, optionally followed by `+` or `*`. Python writes the tenth pattern as
+/// `m{2,}`.
 const FILLERS_2026: [&str; 25] = [
     "a+h+m*",
     "a+h+a+",
@@ -384,9 +385,9 @@ const FILLERS_2026: [&str; 25] = [
     "mmkay",
 ];
 
-/// Whether a whole word matches a filler pattern. Each pattern's neighbouring parts take
-/// different characters, except `mm+`, whose first part takes exactly one, so matching each part
-/// greedily finds every match.
+/// Checks whether a whole word matches a filler pattern. Adjacent parts of a pattern match
+/// different characters. The only exception is `mm+`, but its first part takes exactly one
+/// character. Matching each part greedily therefore finds every match.
 fn matches_filler(word: &[char], pattern: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let (mut p, mut w) = (0, 0);
@@ -648,10 +649,12 @@ fn remove_periods(s: &[char]) -> Vec<char> {
     out
 }
 
-/// `remove_symbols_and_diacritics(s, keep=".%$¢€£")`. It decomposes the text (NFKD), drops
-/// nonspacing marks, turns other marks, symbols and punctuation into spaces, and spells a few
-/// letters with plain ones ("ø" becomes "o"). Canonical reordering only moves marks, which all
-/// become nothing or a space, so the result is the same done one character at a time.
+/// Implements `remove_symbols_and_diacritics(s, keep=".%$¢€£")`. After NFKD decomposition, it
+/// drops nonspacing marks and turns other marks, symbols, and punctuation into spaces. It
+/// also replaces a few letters with plain ones ("ø" becomes "o").
+///
+/// Canonical reordering moves only marks. All marks disappear or become spaces, so processing
+/// one character at a time gives the same result.
 fn remove_symbols_and_diacritics(s: &[char]) -> Vec<char> {
     let tables = tables();
     let mut out = Vec::with_capacity(s.len());
@@ -1390,7 +1393,7 @@ fn process_words(words: &[String], version: Version) -> Vec<String> {
                 r.emit_value();
                 r.emit(current);
             } else if current == "and" {
-                // "and" after "hundred", "thousand" and so on disappears.
+                // "and" after "hundred", "thousand", and so on disappears.
                 if !prev.is_some_and(|p| multiplier(p).is_some()) {
                     r.emit_value();
                     r.emit(current);
@@ -1504,8 +1507,8 @@ fn canonical(digits: &str) -> String {
     }
 }
 
-/// What `Fraction(text)` makes of a run of decimal digits of any script with at most one period,
-/// such as "12", "1.5", "1." or ".5".
+/// A decimal parsed like `Fraction(text)`. The input can use decimal digits from any script
+/// and at most one period ("12", "1.5", "1.", or ".5").
 struct Decimal {
     /// The integer part as ASCII digits.
     whole: String,

@@ -1,13 +1,14 @@
-//! Writes the spoken symbols of transcripts as the symbols pass does, and says what changed.
+//! Converts spoken symbols in transcripts and reports the changes.
 //!
 //! ```text
 //! cargo run --release --example symbols -- [--code] [--paths DIR] [--quiet] FILE.tsv...
 //! ```
 //!
-//! Each line of a file is a transcript, its text in the last tab-separated column. The example
-//! prints each line it changes, before and after, then for each file its lines, words, spoken
-//! symbol names and the runs written as code. With `--paths` it lists the names under `DIR`
-//! first and runs snap to them, and it reports how long the listing and the lines took.
+//! The last tab-separated column of each line contains the transcript. Unless `--quiet` is
+//! set, the example prints each changed line before and after conversion. For each file it
+//! reports the elapsed time and counts lines, words, spoken symbol names, and runs written
+//! as code. With `--paths DIR` it first lists the names under `DIR` for path matching and
+//! reports how long the scan took.
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -101,7 +102,7 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// The runs written as code, each a word of `after` that `before` doesn't have.
+/// Counts runs of code by counting words in `after` that have no match in `before`.
 fn runs(before: &str, after: &str) -> usize {
     let mut left: Vec<&str> = before.split(' ').collect();
     (after.split(' '))

@@ -186,10 +186,12 @@ pub(crate) fn dwconv1d_frame(
     }
 }
 
-/// One output row (time step `t`) of a 3x3 convolution with stride 2 and zero padding 1 over
-/// a channels-last `[in_t, in_f, channels]` input. Depthwise, each channel convolves its own
-/// input. Otherwise the input has a single channel (`[in_t, in_f]`) that every output channel
-/// reads. Weights are `[9, channels]`, tap `dt * 3 + df` first. Writes `[out_f, channels]`.
+/// Computes row `t` of a 3x3 convolution with stride 2 and one cell of zero padding. The
+/// output row has shape `[out_f, channels]`.
+///
+/// For depthwise convolution, each channel reads its own input from the channels-last array
+/// `[in_t, in_f, channels]`. Otherwise all output channels read the same single input channel
+/// `[in_t, in_f]`. Weights have shape `[9, channels]` with tap index `dt * 3 + df` first.
 #[inline(always)]
 pub(crate) fn conv3x3s2_row(
     input: &[f32],

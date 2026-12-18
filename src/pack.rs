@@ -1,19 +1,20 @@
-//! The engine's own weight file, a pack, holds a model converted once into the layout and
-//! precision the kernels read, so that loading maps the file and builds views without copying.
+//! A pack stores model weights in the layout and precision the kernels use. After a one-time
+//! conversion, the loader can map the file and create views without copying the weights.
 //!
-//! A pack holds named entries of three kinds: weight matrices in panels (see [`crate::quant`]),
-//! f32 tensors, and raw bytes (the model's `config.json` and `tokenizer.json`). The file is
+//! Each named entry holds a weight matrix in panels (see [`crate::quant`]), an f32 tensor, or
+//! raw bytes (`config.json` and `tokenizer.json`). A pack has this layout:
 //!
 //! ```text
 //! 0      "TELMOPAK", then the format version as a little-endian u32, then 4 zero bytes
 //! 16     the entries' data, each starting at a multiple of 64 bytes
-//! I      the index, a JSON object listing the model, its metadata and every entry
+//! I      the index, a JSON object listing the model, its metadata, and every entry
 //! end-24 the index's offset and length as little-endian u64s, then "TELMOIDX"
 //! ```
 //!
-//! The index is checked as a whole before any view is made. Every entry needs a known kind, a
-//! size that matches its shape and precision, a range inside the data section aligned to 64
-//! bytes, and no two ranges may overlap. A pack is only read on little-endian CPUs.
+//! The loader checks the entire index before creating any views. Each entry needs a known
+//! kind and a size that matches its shape and precision. Entries must fit in the data
+//! section, start on 64-byte boundaries, and never overlap. Only little-endian CPUs can read
+//! packs.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -244,7 +245,7 @@ impl Pack {
         })
     }
 
-    /// The model the pack holds, such as `parakeet-tdt` or `granite-speech-ctc`.
+    /// Returns the model identifier, for example `parakeet-tdt` or `granite-speech-ctc`.
     pub fn model(&self) -> &str {
         &self.model
     }
@@ -264,7 +265,8 @@ impl Pack {
         &self.entries
     }
 
-    /// Whether the weights are a mapping of the file (or, if not, a copy in memory).
+    /// Returns whether the loader mapped the weights from the file rather than copying them
+    /// into memory.
     pub fn is_mapped(&self) -> bool {
         self.mapped
     }
@@ -314,7 +316,7 @@ impl Pack {
         }
     }
 
-    /// A bytes entry.
+    /// Returns the raw bytes of the named entry.
     pub fn bytes(&self, name: &str) -> Result<&[u8]> {
         let entry = self.entry(name)?;
         match entry.kind {
@@ -402,7 +404,7 @@ fn f32_bytes(shape: &[usize], data: &[f32]) -> Result<Bytes> {
     Ok(Vector::from_slice(data).bytes().clone())
 }
 
-/// Builds a pack in memory, each entry in its own allocation.
+/// An in-memory pack builder with one allocation per entry.
 pub struct MemorySink {
     model: String,
     metadata: Vec<(String, String)>,

@@ -1,6 +1,13 @@
 # Parakeet TDT 0.6B v3 goldens
 
-Reference outputs of NVIDIA's Parakeet TDT 0.6B v3 for six LibriSpeech clips, saved from NVIDIA NeMo 3.0.0 on the CPU in float32. Each clip has its audio as a 16 kHz mono 16-bit WAV and a safetensors file with the features, the subsampling output, the outputs of Conformer layers 0, 1, 12 and 23, the joint's projections, the first 20 joint outputs and the tokens of greedy decoding. `manifest.json` lists the clips, the model revision, the package versions, the commands and a comparison with the transformers port. The scripts that made the files are in `../scripts/`.
+The reference outputs for NVIDIA's Parakeet TDT 0.6B v3 come from NVIDIA NeMo 3.0.0. The model ran on the CPU in float32 on six LibriSpeech clips. Each clip has a 16 kHz mono 16-bit WAV file and a safetensors file with these outputs:
+
+- Features and subsampling output
+- Outputs of Conformer layers 0, 1, 12, and 23
+- The joint network's projections and first 20 outputs
+- Tokens from greedy decoding
+
+`manifest.json` lists the clips, model revision, package versions, and commands. It also compares the results with the transformers port. The scripts that generated the files are in `../scripts/`.
 
 ## Licences
 

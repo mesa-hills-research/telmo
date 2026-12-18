@@ -121,7 +121,7 @@ for c in range(0x110000):
         replacements.append((c, out))
 
 # Runs of consecutive code points become one line, "a-b x" when they all give
-# x and "a-b +x" when they give x, x + 1 and so on.
+# x and "a-b +x" when they give x, x + 1, and so on.
 runs = []
 for c, out in replacements:
     if runs:
