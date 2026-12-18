@@ -142,6 +142,7 @@ pub(crate) fn keeps_spelling(next: &str, protected: bool) -> bool {
         || core.is_empty()
         || lower == "i"
         || lower.starts_with("i'")
+        || (core != "A" && core.starts_with(char::is_uppercase) && core.chars().count() == 1)
         || core.chars().skip(1).any(char::is_uppercase)
 }
 
@@ -682,6 +683,10 @@ mod tests {
                 ("Try the. GitHub repo.", "Try the GitHub repo."),
                 ("Try an. iOS build.", "Try an iOS build."),
                 ("Test our. GPU now.", "Test our GPU now."),
+                ("Use the. C compiler.", "Use the C compiler."),
+                ("Run an. R script.", "Run an R script."),
+                ("Try the. X axis.", "Try the X axis."),
+                ("Use the. A key.", "Use the a key."),
                 ("Write the. I here.", "Write the I here."),
                 ("Type the. I'm here.", "Type the I'm here."),
                 ("Run their. CustomTool.", "Run their CustomTool."),
