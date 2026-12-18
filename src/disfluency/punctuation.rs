@@ -134,36 +134,15 @@ pub(crate) fn determiner(word: &str) -> bool {
     has(DETERMINERS, &rules::norm(word))
 }
 
-/// How to spell the first word after a paused article or possessive.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AfterDeterminer {
-    Protected,
-    Familiar,
-    Unknown,
-}
-
-pub(crate) fn after_determiner(next: &str, protected: bool) -> AfterDeterminer {
+/// Whether a word keeps its spelling even when the period before it goes.
+pub(crate) fn keeps_spelling(next: &str, protected: bool) -> bool {
     let core = fillers::split(next).1;
     let lower = core.to_lowercase().replace('’', "'");
-    if protected
+    protected
         || core.is_empty()
         || lower == "i"
         || lower.starts_with("i'")
         || core.chars().skip(1).any(char::is_uppercase)
-    {
-        return AfterDeterminer::Protected;
-    }
-    // The cleanup's short English words, common grammatical words, and modifiers.
-    if !matches!(lower.as_str(), "may" | "will")
-        && (has(rules::WORDS, &lower)
-            || has("latest faster", &lower)
-            || units::has_class("func", &lower)
-            || units::has_class("sent_adverb", &lower))
-    {
-        AfterDeterminer::Familiar
-    } else {
-        AfterDeterminer::Unknown
-    }
 }
 
 /// Decides whether to join after a word that usually leaves a sentence unfinished.
@@ -187,21 +166,14 @@ pub(crate) fn join_dangle(
     }
     let Some(next) = next else { return Some(false) };
     let previous = before.map(rules::norm).unwrap_or_default();
-    if protected || last == "so" && has(SO_ENDERS, &previous) {
+    if keeps_spelling(next, protected) || last == "so" && has(SO_ENDERS, &previous) {
         return Some(false);
     }
     let core = fillers::split(next).1;
-    let lower = core.to_lowercase().replace('’', "'");
-    if core.is_empty()
-        || lower == "i"
-        || lower.starts_with("i'")
-        || core.chars().skip(1).any(char::is_uppercase)
-    {
-        return Some(false);
-    }
     if !core.starts_with(char::is_uppercase) {
         return Some(true);
     }
+    let lower = core.to_lowercase().replace('’', "'");
     // A complete verb phrase can end here. A sentence adverb without a comma can
     // still modify the infinitive in "I want to. Actually see it".
     let adverb = units::has_class("sent_adverb", &lower);
@@ -336,7 +308,7 @@ fn flags(network: &Network, words: &[&str], holds: &[Hold]) -> Vec<Vec<f32>> {
             && w.ends_with('.')
             && words.get(i + 1).is_some_and(|next| {
                 let protected = holds.get(i + 1).is_some_and(|h| *h != Hold::Free);
-                after_determiner(next, protected) != AfterDeterminer::Familiar
+                keeps_spelling(next, protected)
             }));
         let held = [
             keep_period || matches!(hold, Hold::All | Hold::Pending),
@@ -705,7 +677,8 @@ mod tests {
                 ("Check the. Latest changes.", "Check the latest changes."),
                 ("Try a. Faster build.", "Try a faster build."),
                 ("Use my. Home folder.", "Use my home folder."),
-                ("Use the. Linux kernel.", "Use the Linux kernel."),
+                ("Check the. Build log.", "Check the build log."),
+                ("Use the. Linux kernel.", "Use the linux kernel."),
                 ("Try the. GitHub repo.", "Try the GitHub repo."),
                 ("Try an. iOS build.", "Try an iOS build."),
                 ("Test our. GPU now.", "Test our GPU now."),

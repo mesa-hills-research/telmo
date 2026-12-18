@@ -94,8 +94,8 @@ an extra period, the next word can get an extra capital too.
 A period after an article or possessive goes when the next word comes. "I'll take the. Red one."
 becomes "I'll take the red one." The pronoun "I", special words, acronyms, and mixed-case words
 keep their spelling. Across a pause the model can give the next word's case from hearing it in
-context. Otherwise the rules lowercase familiar words and leave other capitals alone
-("the. Linux kernel" becomes "the Linux kernel").
+context. Otherwise the rules lower a plain capital, even on a name ("the. Linux kernel"
+becomes "the linux kernel"). Add the name to the special words to keep its spelling.
 
 After other words that often leave a sentence unfinished, the period and the next capital go
 together. Only common function words and sentence adverbs qualify. The rules keep the period

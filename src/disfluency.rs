@@ -52,9 +52,7 @@ use crate::source::Source;
 use crate::threads::Pool;
 use encoder::{Member, Runner};
 use punctuation::Hold;
-pub(crate) use punctuation::{
-    AfterDeterminer, after_determiner, capital_after, determiner, join_dangle,
-};
+pub(crate) use punctuation::{capital_after, determiner, join_dangle, keeps_spelling};
 pub(crate) use restart::{HEAD as RESTART_HEAD, restart, without_restart};
 use units::Reach;
 

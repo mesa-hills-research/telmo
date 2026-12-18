@@ -1531,26 +1531,19 @@ fn with_case_of(text: &str, heard: &[String], words: Option<&Compiled>) -> Strin
     matched_case(text, heard, words).unwrap_or_else(|| text.to_string())
 }
 
-/// Uses the spelling heard in context before guessing whether a capital marks a name.
+/// Uses the spelling heard in context or lowers a plain capital after a determiner.
 fn after_determiner(text: &str, pause: Option<&Pause>, words: Option<&Compiled>) -> String {
-    use disfluency::AfterDeterminer;
     let first = text.split_whitespace().next().unwrap_or_default();
     let protected = words.is_some_and(|w| {
         w.protected
             .keeps_case(&fillers::split(first).1.to_lowercase())
     });
-    let case = disfluency::after_determiner(first, protected);
-    if case == AfterDeterminer::Protected {
+    if disfluency::keeps_spelling(first, protected) {
         return text.to_string();
     }
-    if let Some(spelling) = pause.and_then(|p| matched_case(text, &p.first_words, words)) {
-        return spelling;
-    }
-    if case == AfterDeterminer::Familiar {
-        lowercased(text, words)
-    } else {
-        text.to_string()
-    }
+    pause
+        .and_then(|p| matched_case(text, &p.first_words, words))
+        .unwrap_or_else(|| lowercased(text, words))
 }
 
 /// Returns `None` only if the word wasn't heard, not if the spelling already agrees.
@@ -3253,7 +3246,10 @@ mod tests {
             ("the.", " Latest changes", "", " latest changes"),
             ("a.", " Faster build", "", " faster build"),
             ("my.", " Home folder", "", " home folder"),
-            ("the.", " Linux kernel", "", " Linux kernel"),
+            ("the.", " Build log", "", " build log"),
+            ("the.", " Other feature", "otherword", " other feature"),
+            ("the.", " Linux kernel", "", " linux kernel"),
+            ("the.", " Linux kernel", "Linux", " Linux kernel"),
             ("the.", " GitHub repo", "github", " GitHub repo"),
             ("the.", " GPU test", "gpu", " GPU test"),
             ("the.", " I key", "i", " I key"),
