@@ -5,7 +5,7 @@
 //! - The pronoun "i", its contractions, and a plain lower-case word after a sentence end take
 //!   a capital.
 //! - A period goes where a speaker only paused, after a word that leaves its sentence unfinished
-//!   ("I'll take the. Red one."), before a one-word sentence of a content word ("a patch.
+//!   ("I'll take the. red one."), before a one-word sentence of a content word ("a patch.
 //!   Release."), before "than", and before a short fragment with no subject or verb ("We should
 //!   check. The report."). "so" keeps its period where it ends a sentence of its own ("I think
 //!   so."). The word after a period that goes takes lower case where the sentence goes on.
@@ -34,9 +34,10 @@ const NEVER_END: &str = "a an the my our your their to of for with into from tha
 if although whereas whether it's that's there's what's let's i'm we're they're you're he's she's
 i've we've they've you've i'll we'll they'll you'll it'll i'd we'd you'd they'd he'd she'd it'd
 very";
-/// Words after which a sentence that went on starts in lower case.
-const LOWER_AFTER: &str = "the to of for with into from than as very my our your their because if
-whether although whereas";
+/// Verbs that can stand in for a whole verb phrase ("We could.", "If you like.").
+const ELLIPTICAL: &str = "can could would will should might may must shall be like";
+/// Verbs that can end a clause with just "to" in place of an infinitive.
+const BEFORE_TO: &str = "want wants wanted need needs needed have has had like prefer try tried";
 /// Words that make a sentence on their own, besides answers, markers and numbers.
 const MORE_ANSWERS: &str =
     "'kay kay nope thanks sorry please exactly indeed bye hello hi wow ooh huh nothing";
@@ -70,15 +71,13 @@ const ABBREVIATIONS: &str = "mr mrs ms dr st jr sr prof vs";
 /// Words ending in "ing" that aren't progressives.
 const NOT_PROGRESSIVE: &str = "thing something anything nothing everything morning evening during";
 
-const FLAGS: [&str; 25] = [
+const FLAGS: [&str; 22] = [
     "end",
     "capital_end",
     "comma",
     "cap",
     "dangling",
-    "so_ender",
     "never_end",
-    "lower_after",
     "answer",
     "numeric",
     "first_person",
@@ -87,7 +86,6 @@ const FLAGS: [&str; 25] = [
     "last",
     "allcaps",
     "lone_period",
-    "w_so",
     "prep",
     "w_than",
     "aux",
@@ -111,8 +109,7 @@ const DROPS: [&str; 10] = [
     "frag_before",
     "frag_own",
 ];
-/// The drops on by default, which join at least three pauses for each real sentence end they
-/// join.
+/// The drops on by default.
 const DEFAULT: [&str; 4] = ["dangle", "lone_before", "than_next", "frag_before"];
 /// The drops on in the wider setting.
 const WIDE: [&str; 8] = [
@@ -125,21 +122,51 @@ const WIDE: [&str; 8] = [
     "frag_own",
     "lone_own",
 ];
-/// The drops after which the next word goes on in lower case.
-const JOINS: [&str; 9] = [
-    "lone_before",
-    "lone_own",
-    "before_prep",
-    "than_next",
-    "aux_end",
-    "verb_end",
-    "ing_end",
-    "frag_before",
-    "frag_own",
-];
 
 fn has(list: &str, word: &str) -> bool {
     list.split_whitespace().any(|w| w == word)
+}
+
+/// Decides whether to join after a word that usually leaves a sentence unfinished.
+/// Returns `None` for other endings. A capital and the period before it go together.
+pub(crate) fn join_dangle(
+    before: Option<&str>,
+    word: &str,
+    next: Option<&str>,
+    protected: bool,
+) -> Option<bool> {
+    let stem = word.strip_suffix('.')?;
+    let last = rules::norm(stem);
+    if stem.ends_with('.') || word == "A." || !has(DANGLING, &last) {
+        return None;
+    }
+    let Some(next) = next else { return Some(false) };
+    let previous = before.map(rules::norm).unwrap_or_default();
+    if protected || last == "so" && has(SO_ENDERS, &previous) {
+        return Some(false);
+    }
+    let core = fillers::split(next).1;
+    let lower = core.to_lowercase().replace('’', "'");
+    if core.is_empty()
+        || lower == "i"
+        || lower.starts_with("i'")
+        || core.chars().skip(1).any(char::is_uppercase)
+    {
+        return Some(false);
+    }
+    if !core.starts_with(char::is_uppercase) {
+        return Some(true);
+    }
+    // A complete verb phrase can end here. A sentence adverb without a comma can
+    // still modify the infinitive in "I want to. Actually see it".
+    let adverb = units::has_class("sent_adverb", &lower);
+    if has(ELLIPTICAL, &last)
+        || last == "to" && has(BEFORE_TO, &previous) && (!adverb || next.ends_with(','))
+        || matches!(lower.as_str(), "may" | "will")
+    {
+        return Some(false);
+    }
+    Some(adverb || units::has_class("func", &lower))
 }
 
 /// Whether a mark that stays on `word` gives the next word a capital. A period on
@@ -221,15 +248,20 @@ fn flags(network: &Network, words: &[&str], holds: &[Hold]) -> Vec<Vec<f32>> {
             || progressive;
         let abbreviation = has(ABBREVIATIONS, &a);
         let hold = holds.get(i).copied().unwrap_or_default();
+        let keep_period = dangling
+            && join_dangle(
+                i.checked_sub(1).map(|j| words[j]),
+                w,
+                words.get(i + 1).copied(),
+                holds.get(i + 1).is_some_and(|h| *h != Hold::Free),
+            ) == Some(false);
         let on = [
             tail.ends_with(['.', '?', '!']) && !abbreviation,
             capital_after(w) && hold != Hold::Pending,
             tail.ends_with([',', ';', ':']),
             core.chars().next().is_some_and(char::is_uppercase) && !allcaps,
             dangling,
-            has(SO_ENDERS, &a),
             has(NEVER_END, &a),
-            has(LOWER_AFTER, &a),
             answer,
             numeric,
             first_person(w).is_some(),
@@ -244,7 +276,6 @@ fn flags(network: &Network, words: &[&str], holds: &[Hold]) -> Vec<Vec<f32>> {
             i + 1 == n,
             allcaps,
             w.ends_with('.') && !w.ends_with("..") && w != "A." && !abbreviation,
-            a == "so",
             has(PREPOSITIONS, &a),
             a == "than",
             has(AUX, &a),
@@ -255,7 +286,7 @@ fn flags(network: &Network, words: &[&str], holds: &[Hold]) -> Vec<Vec<f32>> {
             length > 1 && !clause_word && !answer,
         ];
         let held = [
-            matches!(hold, Hold::All | Hold::Pending),
+            keep_period || matches!(hold, Hold::All | Hold::Pending),
             hold != Hold::Free,
         ];
         for (name, on) in FLAGS.iter().zip(on).chain(HOLDS.iter().zip(held)) {
@@ -275,9 +306,6 @@ fn build(enabled: &[&str]) -> (Network, [usize; 5]) {
     let unit = |u: &str| format!("u_{u}");
 
     let mut a = Vec::new();
-    // "so" that ends a sentence of its own.
-    let so: [Input; 3] = [(0, "lone_period"), (0, "w_so"), (-1, "so_ender")];
-    s.unit(&mut a, "dangle_so", "", &so, &[], &[], None);
     // A content word that makes a sentence on its own.
     let block: [Input; 2] = [(0, "last"), (0, "allcaps")];
     let lone: [Input; 3] = [(0, "end"), (-1, "end"), (0, "content")];
@@ -316,7 +344,7 @@ fn build(enabled: &[&str]) -> (Network, [usize; 5]) {
         "",
         &[period, (0, "dangling")],
         &[],
-        &[(0, "dangle_so"), frozen],
+        &[frozen],
         None,
     );
     s.unit(
@@ -437,13 +465,6 @@ fn build(enabled: &[&str]) -> (Network, [usize; 5]) {
     let drops: Vec<String> = on.iter().map(|u| unit(u)).collect();
     let any: Vec<Input> = drops.iter().map(|u| (0, u.as_str())).collect();
     s.unit(&mut c, "drop_end", "", &[], &any, &[], Some(0.0));
-    let joins: Vec<Input> = (drops.iter().zip(&on))
-        .filter(|(_, u)| JOINS.contains(u))
-        .map(|(d, _)| (0, d.as_str()))
-        .collect();
-    s.unit(&mut c, "joined", "", &[], &joins, &[], Some(0.0));
-    let after: [Input; 2] = [(0, "u_dangle"), (0, "lower_after")];
-    s.unit(&mut c, "lower_after_drop", "", &after, &[], &[], None);
     let comma: [Input; 2] = [(0, "comma"), (0, "never_end")];
     s.unit(
         &mut c,
@@ -468,7 +489,7 @@ fn build(enabled: &[&str]) -> (Network, [usize; 5]) {
     // The word after a join, and a one-word sentence's own word, take lower case, except after
     // a frozen word, whose period stays.
     let mut d = Vec::new();
-    let any: [Input; 3] = [(-1, "joined"), (-1, "lower_after_drop"), (0, "u_lone_own")];
+    let any: [Input; 2] = [(-1, "drop_end"), (0, "u_lone_own")];
     let block: [Input; 4] = [
         (0, "first_person"),
         (0, "allcaps"),
@@ -572,15 +593,16 @@ mod tests {
             ("the, little", "the little"),
             ("Can you, is it ready?", "Can you, is it ready?"),
             ("i think i'm ready.", "I think I'm ready."),
-            ("an. the. And. OR. but.", "an the and OR but"),
+            ("an. the. And. OR. but.", "an the and. OR but."),
             ("I think so. Hope so.", "I think so. Hope so."),
-            ("you can go, so.", "you can go, so"),
+            ("you can go, so.", "you can go, so."),
             ("Yes. No. Okay. Three.", "Yes. No. Okay. Three."),
             ("It works. Great. Thanks.", "It works. Great. Thanks."),
-            ("the plan to. Finish it.", "the plan to finish it."),
+            ("the plan to. Finish it.", "the plan to. Finish it."),
+            ("the plan to. finish it.", "the plan to finish it."),
             ("we need, a way", "we need, a way"),
             ("and, I think", "and I think"),
-            ("I'll take the. Red one.", "I'll take the red one."),
+            ("I'll take the. Red one.", "I'll take the. Red one."),
             (
                 "It works. On Friday we meet.",
                 "It works. On Friday we meet.",
@@ -618,6 +640,41 @@ mod tests {
             for (text, want) in cases {
                 let words: Vec<&str> = text.split_whitespace().collect();
                 assert_eq!(punctuate(&words, is_wide, &[]).join(" "), *want, "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_verb_phrase_can_end_before_a_new_sentence() {
+        for wide in [false, true] {
+            for text in [
+                "We could. Then again, maybe not.",
+                "Use the old one if you must. It works.",
+                "Run it if you like. We can wait.",
+                "That's how it's going to be. Then we ship.",
+                "I don't want to. Let's go.",
+                "I want to. Actually, wait.",
+                "That's the way it has to be.",
+            ] {
+                let words: Vec<_> = text.split_whitespace().collect();
+                assert_eq!(punctuate(&words, wide, &[]).join(" "), text);
+            }
+        }
+    }
+
+    #[test]
+    fn a_dangling_period_and_the_next_capital_change_together() {
+        for wide in [false, true] {
+            for (text, want) in [
+                ("We tried and. It's fine.", "We tried and it's fine."),
+                ("I want to. Actually see it.", "I want to actually see it."),
+                ("I talked to. Sarah replied.", "I talked to. Sarah replied."),
+                ("I talked to. I forgot who.", "I talked to. I forgot who."),
+                ("We agreed to. I'll call.", "We agreed to. I'll call."),
+                ("We agreed to. IT called.", "We agreed to. IT called."),
+            ] {
+                let words: Vec<_> = text.split_whitespace().collect();
+                assert_eq!(punctuate(&words, wide, &[]).join(" "), want);
             }
         }
     }
@@ -671,12 +728,13 @@ mod tests {
                 let words: Vec<&str> = text.split(' ').collect();
                 punctuate(&words, wide, holds).join(" ")
             };
-            // A special word keeps its case, and the period before it still goes.
+            // A special word keeps its case and the period before it.
             assert_eq!(
                 fix("I'll call the. Ada team.", &[Free, Free, Free, Case]),
-                "I'll call the Ada team."
+                "I'll call the. Ada team."
             );
-            assert_eq!(fix("the. i said", &[Free, Case]), "the i said");
+            assert_eq!(fix("the. i said", &[Free, Case]), "the. i said");
+            assert_eq!(fix("to. The Hague", &[Free, Case, Case]), "to. The Hague");
             // A settled period stays, even before a one-word sentence.
             let own = if wide {
                 "Release that is"
@@ -687,9 +745,9 @@ mod tests {
                 fix("patch. Release. That is", &[All]),
                 format!("patch. {own}")
             );
-            assert_eq!(fix("the. Red one.", &[All]), "the. Red one.");
+            assert_eq!(fix("and. It's working.", &[All]), "and. It's working.");
             assert_eq!(fix("the, little", &[All]), "the, little");
-            assert_eq!(fix("the. Red one.", &[]), "the red one.");
+            assert_eq!(fix("and. It's working.", &[]), "and it's working.");
         }
     }
 

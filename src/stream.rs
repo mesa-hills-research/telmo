@@ -221,8 +221,6 @@ pub struct UtteranceStream {
     previous: Vec<Vec<u32>>,
     /// Whether the pass that settled a sentence end heard a capital after it.
     capitalize_next: bool,
-    /// Whether the punctuation rules dropped the utterance's final period.
-    dropped_period: bool,
     granite: Option<GraniteStream>,
     /// Parakeet's log-mel frames, computed once as the audio arrives.
     log_mel: Option<LogMelStream>,
@@ -280,7 +278,6 @@ impl UtteranceStream {
             recent: Vec::new(),
             previous: Vec::new(),
             capitalize_next: false,
-            dropped_period: false,
             granite,
             log_mel,
             settled: String::new(),
@@ -432,9 +429,9 @@ impl UtteranceStream {
         // fate depends on the next one is the last of the pass until that one comes, and what
         // protects a word from going may have settled before it.
         let settled_context = Context::after_carried(&self.carried, &self.settled);
-        let (hyp, dropped_period) = match self.words.as_ref() {
+        let hyp = match self.words.as_ref() {
             Some(words) => remove_fillers(words, tokenizer, &settled_context, hyp),
-            None => (hyp, false),
+            None => hyp,
         };
         let words = split_words(tokenizer, self.last_settled, &hyp);
         // A later pass can hear "Done. We" after "Done" settled without a mark.
@@ -585,15 +582,12 @@ impl UtteranceStream {
                     .is_some_and(|word| fillers::split(word).1.starts_with(char::is_uppercase));
         }
         self.settled.push_str(&settled);
-        self.dropped_period = last && dropped_period;
         let (settled, tentative) = match self.words.as_deref() {
             Some(words) if words.disfluencies.is_some() => {
-                let (settled, tentative, dropped) =
-                    hold_until_last(words, &self.settled, &tentative, last);
+                let (settled, tentative) = hold_until_last(words, &self.settled, &tentative, last);
                 if last {
                     // The next utterance goes on from the text this one settled, cleaned.
                     self.settled = settled.clone();
-                    self.dropped_period = dropped;
                 }
                 (settled, tentative)
             }
@@ -1160,7 +1154,7 @@ impl Streamer {
         events.extend(resolved);
         let mut settled = text;
         if out.last && !settled.is_empty() {
-            self.held = Boundary::take(a.index, &mut settled, a.stream.dropped_period);
+            self.held = Boundary::take(a.index, &mut settled, words);
         }
         if !settled.is_empty() {
             self.wrote = true;
@@ -1202,7 +1196,9 @@ impl Streamer {
             at: decided_at as f64 / SAMPLE_RATE as f64,
             speech_end: speech_end as f64 / SAMPLE_RATE as f64,
         });
-        if let Some(Boundary::Pending(utterance, mark)) = self.held
+        if let Some(Boundary {
+            utterance, mark, ..
+        }) = self.held
             && utterance == a.index
         {
             events.push(Event::Tentative {
@@ -1230,7 +1226,10 @@ impl Streamer {
         while let Some(mut a) = self.closing.pop_front() {
             self.finish_utterance(&mut a, PassMode::Final, &mut events)?;
         }
-        if let Some(Boundary::Pending(utterance, mark)) = self.held.take() {
+        if let Some(Boundary {
+            utterance, mark, ..
+        }) = self.held.take()
+        {
             events.push(Event::Settled {
                 utterance,
                 text: mark.to_string(),
@@ -1244,27 +1243,30 @@ impl Streamer {
     }
 }
 
-enum Boundary {
-    /// The utterance and the mark that may yet go.
-    Pending(u64, char),
-    /// The rules already dropped a period. Only the next word's case is undecided.
-    Continued,
+struct Boundary {
+    utterance: u64,
+    mark: char,
+    /// Whether the punctuation rules can join this period once the next word settles.
+    punctuate: bool,
 }
 
 impl Boundary {
-    fn take(utterance: u64, text: &mut String, dropped_period: bool) -> Option<Self> {
-        if text.ends_with(SENTENCE_END) {
-            Some(Self::Pending(utterance, text.pop().unwrap()))
-        } else {
-            dropped_period.then_some(Self::Continued)
-        }
+    fn take(utterance: u64, text: &mut String, words: Option<&Compiled>) -> Option<Self> {
+        let mark = text.chars().last().filter(|c| SENTENCE_END.contains(c))?;
+        text.pop();
+        let punctuate = mark == '.' && words.is_some_and(|w| w.punctuation.is_some());
+        Some(Self {
+            utterance,
+            mark,
+            punctuate,
+        })
     }
 }
 
 /// The events that settle or drop the sentence end `held` once the next utterance's words first
 /// settle (`first`), and those words, `settled`, after the text before the pause, `previous`.
-/// `pause` is what the decode of the pause heard, if there was one. A restart across the pause
-/// decides first, then what the model heard there, and then the words' case.
+/// A restart takes precedence over the punctuation rules for unfinished sentences. Otherwise
+/// what the model heard across the pause (`pause`) or the words' case decides.
 fn resolve_pause(
     previous: &str,
     held: &mut Option<Boundary>,
@@ -1300,8 +1302,39 @@ fn resolve_pause(
         settled = rest;
         cut = true;
     }
-    let boundary = (!settled.is_empty()).then(|| held.take()).flatten();
-    if let Some(Boundary::Pending(utterance, mark)) = boundary {
+    if !settled.is_empty()
+        && let Some(Boundary {
+            utterance,
+            mark,
+            punctuate,
+        }) = held.take()
+    {
+        // Wait for the next word before joining an unfinished sentence. A name, for
+        // example, must keep both its capital and the stop before it.
+        let mut tail = previous.split_whitespace().rev();
+        if punctuate
+            && restart.is_none()
+            && let Some(last) = tail.next()
+            && let Some(next) = settled.split_whitespace().next()
+            && let Some(join) =
+                disfluency::join_dangle(tail.next(), last, Some(next), starts_special(&next))
+        {
+            if !join {
+                return resolve_held(
+                    (utterance, mark),
+                    previous,
+                    &settled,
+                    Some(false),
+                    false,
+                    words,
+                );
+            }
+            events.push(Event::Tentative {
+                utterance,
+                text: String::new(),
+            });
+            return (events, lowercased(&settled, words));
+        }
         let goes_on = match (&restart, pause) {
             (Some(_), _) => Some(true),
             (None, Some(p)) => Some(!p.sentence_end),
@@ -1320,15 +1353,6 @@ fn resolve_pause(
             if !cut && r.lower_first {
                 settled = lowercased(&settled, words);
             }
-        }
-        (None, _)
-            if matches!(boundary, Some(Boundary::Continued))
-                && settled
-                    .split_whitespace()
-                    .next()
-                    .is_some_and(disfluency::lower_after_pause) =>
-        {
-            settled = lowercased(&settled, words);
         }
         (None, Some(p)) if !p.sentence_end => {
             settled = with_case_of(&settled, &p.first_words, words);
@@ -1841,22 +1865,17 @@ fn remove_fillers(
     tokenizer: &Tokenizer,
     context: &Context,
     hyp: Vec<Hyp>,
-) -> (Vec<Hyp>, bool) {
+) -> Vec<Hyp> {
     // With a disfluency tagger, the fillers stay until the utterance ends, as the tagger reads
     // them.
     if words.disfluencies.is_some() || !words.cleans() {
-        return (hyp, false);
+        return hyp;
     }
-    let mut dropped_period = false;
-    let hyp = crate::fillers::rewrite(
+    crate::fillers::rewrite(
         tokenizer,
         hyp,
         |h| h.id,
-        |texts| {
-            let (edits, dropped) = words.edits_with_end(context, texts, false);
-            dropped_period = dropped;
-            edits
-        },
+        |texts| words.edits(context, texts, false),
         |word, ids| {
             let (first, last) = (&word[0], &word[word.len() - 1]);
             (ids.iter().enumerate())
@@ -1871,8 +1890,7 @@ fn remove_fillers(
                 })
                 .collect()
         },
-    );
-    (hyp, dropped_period)
+    )
 }
 
 /// The settled and tentative text of a pass when `words` leave out disfluencies, given the
@@ -1884,18 +1902,18 @@ fn hold_until_last(
     utterance: &str,
     tentative: &str,
     last: bool,
-) -> (String, String, bool) {
+) -> (String, String) {
     let text = format!("{utterance}{tentative}");
     let list: Vec<&str> = text.split_whitespace().collect();
-    let (edits, dropped) = words.edits_with_end(&Context::default(), &list, last);
+    let edits = words.edits(&Context::default(), &list, last);
     let mut text = fillers::Fillers::text(&list, &edits);
     if !text.is_empty() {
         text.insert(0, ' ');
     }
     if last {
-        (text, String::new(), dropped)
+        (text, String::new())
     } else {
-        (String::new(), text, false)
+        (String::new(), text)
     }
 }
 
@@ -2204,7 +2222,6 @@ mod tests {
             recent: Vec::new(),
             previous: Vec::new(),
             capitalize_next: false,
-            dropped_period: false,
             granite: None,
             log_mel: None,
             settled: String::new(),
@@ -2789,8 +2806,7 @@ mod tests {
             text.push_str(&s.settle(tok, window(&s, heard), &config, mode).settled);
         }
         let compiled = s.words.clone().unwrap();
-        let (offline, _) =
-            remove_fillers(&compiled, tok, &Context::default(), hyps(last).collect());
+        let offline = remove_fillers(&compiled, tok, &Context::default(), hyps(last).collect());
         let offline = tok.decode_raw(&offline.iter().map(|h| h.id).collect::<Vec<_>>());
         (text, offline)
     }
@@ -3143,6 +3159,87 @@ mod tests {
     }
 
     #[test]
+    fn a_late_stop_survives_a_change_from_a_continuation_to_a_name() {
+        let mut words = SpecialWords::new();
+        words.set_punctuation(disfluency::Punctuation::for_language("en"));
+        let (mut s, tok) = stream_with(&words, 50);
+        let mut pass = |tokens: &[(u32, usize)], mode| {
+            let heard = window(&s, tokens);
+            s.settle(&tok, heard, &PassConfig::default(), mode)
+        };
+        // The continuation is tentative until a later pass hears a name instead.
+        let first = &[(6, 0), (60, 1), (6, 40)];
+        pass(first, PassMode::Tentative);
+        let early = pass(first, PassMode::Tentative);
+        let last = pass(&[(6, 0), (60, 1), (42, 40), (43, 42)], PassMode::Final);
+        assert_eq!(early.settled + &last.settled, " the. New York");
+    }
+
+    #[test]
+    fn a_dangling_stop_waits_for_the_next_utterances_case() {
+        let mut words = SpecialWords::new();
+        words.set_punctuation(disfluency::Punctuation::for_language("en"));
+        let (mut s, tok) = stream_with(&words, 50);
+        let heard = window(&s, &[(6, 0), (60, 1)]);
+        let mut out = s.settle(&tok, heard, &PassConfig::default(), PassMode::Final);
+        let mut held = Boundary::take(3, &mut out.settled, s.words.as_deref());
+        let (events, next) = resolve_pause(
+            &s.settled,
+            &mut held,
+            None,
+            true,
+            " Sarah".into(),
+            s.words.as_deref(),
+        );
+        assert_eq!(next, " Sarah");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Settled { utterance: 3, text } if text == "."))
+        );
+    }
+
+    #[test]
+    fn a_pause_can_end_a_short_verb_phrase() {
+        let mut words = list(false, false, &[]);
+        words.punctuation = disfluency::Punctuation::for_language("en");
+        for (previous, next, want) in [
+            ("We could.", " Then again", "We could. Then again"),
+            ("I want to.", " Actually, wait", "I want to. Actually, wait"),
+            (
+                "I want to.",
+                " Actually see it",
+                "I want to actually see it",
+            ),
+            ("If you like.", " We can wait", "If you like. We can wait"),
+            ("It has to be.", " It works", "It has to be. It works"),
+        ] {
+            for sentence_end in [true, false] {
+                let pause = Pause {
+                    sentence_end,
+                    first_words: Vec::new(),
+                };
+                let mut text = previous.to_string();
+                let mut held = Boundary::take(3, &mut text, Some(&words));
+                let (events, next) = resolve_pause(
+                    previous,
+                    &mut held,
+                    Some(&pause),
+                    true,
+                    next.into(),
+                    Some(&words),
+                );
+                for event in events {
+                    if let Event::Settled { text: add, .. } = event {
+                        text.push_str(&add);
+                    }
+                }
+                assert_eq!(text + &next, want);
+            }
+        }
+    }
+
+    #[test]
     fn a_period_dropped_at_a_pause_leaves_the_sentence_open() {
         let mut words = SpecialWords::new();
         words.set_punctuation(disfluency::Punctuation::for_language("en"));
@@ -3151,12 +3248,13 @@ mod tests {
                 words.set_disfluencies(Some(Arc::new(disfluency::Tagger::hand_written())));
             }
             let (mut s, tok) = stream_with(&words, 50);
-            // The final pass hears "the." and drops the period.
+            // The final pass leaves the period for the pause decision.
             let heard = window(&s, &[(6, 0), (60, 1)]);
             let out = s.settle(&tok, heard, &PassConfig::default(), PassMode::Final);
-            assert_eq!(out.settled, " the");
-            let mut previous = out.settled;
-            let mut held = Boundary::take(3, &mut previous, s.dropped_period);
+            assert_eq!(out.settled, " the.");
+            let mut last = out.settled;
+            let mut held = Boundary::take(3, &mut last, s.words.as_deref());
+            let previous = s.settled;
             let mut resolve = |next: &str| {
                 let (events, text) = resolve_pause(
                     &previous,
@@ -3166,7 +3264,7 @@ mod tests {
                     next.into(),
                     s.words.as_deref(),
                 );
-                assert!(events.is_empty());
+                assert!(!events.iter().any(|e| matches!(e, Event::Settled { .. })));
                 text
             };
             assert_eq!(resolve(""), "");
@@ -3177,23 +3275,31 @@ mod tests {
 
     #[test]
     fn a_dropped_period_changes_only_a_plain_continuation() {
-        let words = list(false, false, &["The Hague"]);
+        let mut words = list(false, false, &["The Hague"]);
+        words.punctuation = disfluency::Punctuation::for_language("en");
         let pause = Pause {
             sentence_end: true,
             first_words: Vec::new(),
         };
-        let resolve = |next: &str, dropped| {
-            let mut previous = " we spoke to".to_string();
-            let mut held = Boundary::take(3, &mut previous, dropped);
+        let resolve = |next: &str, marked| {
+            let previous = if marked {
+                " we spoke to."
+            } else {
+                " we spoke to"
+            };
+            let mut held = Boundary::take(3, &mut previous.to_string(), Some(&words));
             let (events, text) = resolve_pause(
-                &previous,
+                previous,
                 &mut held,
                 Some(&pause),
                 true,
                 next.into(),
                 Some(&words),
             );
-            assert!(events.is_empty());
+            let stop = events
+                .iter()
+                .any(|e| matches!(e, Event::Settled { text, .. } if text == "."));
+            assert_eq!(stop, marked && text == next, "{next}");
             text
         };
         assert_eq!(resolve(" Actually", false), " Actually");
@@ -3224,7 +3330,11 @@ mod tests {
                 sentence_end: true,
                 first_words: h.split_whitespace().map(String::from).collect(),
             });
-            let mut held = Some(Boundary::Pending(3, '.'));
+            let mut held = Some(Boundary {
+                utterance: 3,
+                mark: '.',
+                punctuate: false,
+            });
             let (events, text) = resolve_pause(
                 previous,
                 &mut held,

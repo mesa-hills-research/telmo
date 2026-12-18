@@ -91,12 +91,14 @@ cleanup. The pronoun "i" takes a capital. A plain lower-case word takes one afte
 case alone after initials, common titles, dotted abbreviations, and ellipses. If a pause leaves
 an extra period, the next word can get an extra capital too.
 
-A period goes where a speaker only paused, after a word that leaves its sentence unfinished
-("I'll take the. Red one."), before a one-word sentence or a short fragment with no verb, and
-before "than". The next word then goes on in lower case
-where it should. A comma goes from a word that can't end a clause, where a hesitation that went
-left it ("the, uh, little" gives "the little"), and with the rules on they decide every such
-comma. Only a letter's case and the marks at a word's end change.
+A period can go after a word that leaves the sentence unfinished ("I'll take the. red one.").
+If the next word starts with a capital, that capital must go with the period. Only common
+function words and sentence adverbs qualify. A name or "I" keeps both. The rules also keep
+the period when a short verb phrase can end the sentence ("We could. Then again, maybe not.").
+
+The rules can also join a one-word sentence or a short fragment without a verb, or drop a period
+before "than". A comma goes from a word that can't end a clause when a removed hesitation left
+it there ("the, uh, little" gives "the little"). Only case and the marks at a word's end change.
 
 `Punctuation::joining_more()` joins more of what a pause split, as dictation has it.
 
@@ -132,11 +134,10 @@ Without a tagger, words settle as the stream goes. The guards and the punctuatio
 three words ahead, so a word can settle before the words that would change their decision come,
 and a list whose third item comes later than that loses its first item.
 
-A settled period gives the next word a capital. At a pause the stream decides the mark and the
-next word's case together when speech resumes. When the rules drop an utterance's final period,
-the next utterance starts in lower case for common function words and sentence adverbs
-("choose the. Actually useful part" becomes "choose the actually useful part"). The pronoun
-"I" and special words keep their case.
+A settled period gives the next word a capital. At a pause an utterance's final period stays
+tentative until the next word settles. The same rules then decide the period and capital together
+("choose the. Actually useful part" becomes "choose the actually useful part"). The period stays
+if the recording ends first.
 
 ## The pack
 
